@@ -1,0 +1,56 @@
+{
+  "name": "@frown-detector/flow-engine",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js",
+      "default": "./dist/index.js"
+    },
+    "./validator": {
+      "types": "./dist/validator.d.ts",
+      "import": "./dist/validator.js",
+      "default": "./dist/validator.js"
+    },
+    "./evaluator": {
+      "types": "./dist/evaluator.d.ts",
+      "import": "./dist/evaluator.js",
+      "default": "./dist/evaluator.js"
+    },
+    "./shadow": {
+      "types": "./dist/shadow.d.ts",
+      "import": "./dist/shadow.js",
+      "default": "./dist/shadow.js"
+    },
+    "./pending": {
+      "types": "./dist/pending.d.ts",
+      "import": "./dist/pending.js",
+      "default": "./dist/pending.js"
+    },
+    "./blueprints": {
+      "types": "./dist/blueprints.d.ts",
+      "import": "./dist/blueprints.js",
+      "default": "./dist/blueprints.js"
+    },
+    "./engine": {
+      "types": "./dist/engine.d.ts",
+      "import": "./dist/engine.js",
+      "default": "./dist/engine.js"
+    }
+  },
+  "files": [
+    "dist"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc --noEmit -p tsconfig.json"
+  },
+  "dependencies": {
+    "@frown-detector/shared-types": "0.1.0",
+    "zod": "^3.24.2"
+  }
+}

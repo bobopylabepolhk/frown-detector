@@ -1,0 +1,63 @@
+# Internal specs / local context
+/.ctx
+TESTING_PLAN.md
+TESTING_REPORT.md
+
+# Dependencies (Node / npm workspaces)
+node_modules/
+
+# Build outputs & TypeScript incremental info
+dist/
+build/
+out/
+*.tsbuildinfo
+
+# Next.js (apps/admin)
+.next/
+next-env.d.ts
+
+# Go (services/tls-ingress)
+*.exe
+*.dll
+*.so
+*.dylib
+*.test
+coverage.out
+
+# Testing & coverage (Vitest / Playwright)
+coverage/
+.vitest/
+test-results/
+playwright-report/
+blob-report/
+playwright/.cache/
+
+# Environment variables, secrets, certificates & local GeoIP DBs
+.env
+.env.*
+*.key
+*.crt
+*.mmdb
+
+# Logs & caches
+logs/
+*.log
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+.turbo/
+.cache/
+.eslintcache
+
+# Docker local overrides
+docker-compose.override.yml
+
+# OS & editor files
+.DS_Store
+Thumbs.db
+Desktop.ini
+.idea/
+*.swp
+*.swo
+*~

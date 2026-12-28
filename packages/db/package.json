@@ -1,0 +1,58 @@
+{
+  "name": "@frown-detector/db",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js",
+      "default": "./dist/index.js"
+    },
+    "./redis-keys": {
+      "types": "./dist/redis-keys.d.ts",
+      "import": "./dist/redis-keys.js",
+      "default": "./dist/redis-keys.js"
+    },
+    "./stores": {
+      "types": "./dist/stores.d.ts",
+      "import": "./dist/stores.js",
+      "default": "./dist/stores.js"
+    },
+    "./in-memory": {
+      "types": "./dist/in-memory.d.ts",
+      "import": "./dist/in-memory.js",
+      "default": "./dist/in-memory.js"
+    },
+    "./pg-client": {
+      "types": "./dist/pg-client.d.ts",
+      "import": "./dist/pg-client.js",
+      "default": "./dist/pg-client.js"
+    },
+    "./redis-client": {
+      "types": "./dist/redis-client.d.ts",
+      "import": "./dist/redis-client.js",
+      "default": "./dist/redis-client.js"
+    },
+    "./ch-client": {
+      "types": "./dist/ch-client.d.ts",
+      "import": "./dist/ch-client.js",
+      "default": "./dist/ch-client.js"
+    }
+  },
+  "files": [
+    "dist",
+    "migrations"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc --noEmit -p tsconfig.json"
+  },
+  "dependencies": {
+    "@frown-detector/shared-types": "0.1.0",
+    "ioredis": "^5.4.2",
+    "pg": "^8.13.1"
+  }
+}

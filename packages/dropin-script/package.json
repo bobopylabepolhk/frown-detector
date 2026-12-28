@@ -1,0 +1,18 @@
+{
+  "name": "@frown-detector/dropin-script",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "main": "./dist/fd.min.js",
+  "exports": {
+    ".": "./dist/fd.min.js"
+  },
+  "scripts": {
+    "build": "node scripts/build.mjs && node scripts/check-size.mjs",
+    "check-size": "node scripts/check-size.mjs",
+    "typecheck": "tsc --noEmit -p tsconfig.json"
+  },
+  "dependencies": {
+    "@frown-detector/shared-types": "0.1.0"
+  }
+}

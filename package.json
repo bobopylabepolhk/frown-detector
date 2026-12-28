@@ -1,0 +1,46 @@
+{
+  "name": "frown-detector",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "workspaces": [
+    "packages/*",
+    "apps/*"
+  ],
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "scripts": {
+    "build": "npm run --workspace=@frown-detector/shared-types build && npm run --workspace=@frown-detector/db build",
+    "typecheck": "npm run --workspaces --if-present typecheck",
+    "test": "vitest run",
+    "clean": "node -e \"const fs=require('fs'),p=require('path');for(const d of ['packages/shared-types/dist','packages/db/dist'])fs.rmSync(d,{recursive:true,force:true})\""
+  },
+  "dependencies": {
+    "@fastify/cookie": "^11.0.2",
+    "@fastify/cors": "^10.0.2",
+    "@xyflow/react": "^12.3.0",
+    "fastify": "^5.2.1",
+    "ioredis": "^5.4.2",
+    "lucide-react": "^0.469.0",
+    "next": "^15.1.0",
+    "pg": "^8.13.1",
+    "react": "^19.0.0",
+    "react-dom": "^19.0.0",
+    "zod": "^3.24.2"
+  },
+  "devDependencies": {
+    "@testing-library/jest-dom": "^6.6.3",
+    "@testing-library/react": "^16.1.0",
+    "@types/node": "^22.10.5",
+    "@types/pg": "^8.11.10",
+    "@types/react": "^19.0.2",
+    "@types/react-dom": "^19.0.2",
+    "@vitejs/plugin-react": "^4.3.4",
+    "esbuild": "^0.24.2",
+    "jsdom": "^25.0.1",
+    "tsx": "^4.19.2",
+    "typescript": "^5.7.2",
+    "vitest": "^2.1.8"
+  }
+}

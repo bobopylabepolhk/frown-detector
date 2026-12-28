@@ -1,0 +1,48 @@
+{
+  "name": "@frown-detector/collector-api",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js",
+      "default": "./dist/index.js"
+    },
+    "./app": {
+      "types": "./dist/app.d.ts",
+      "import": "./dist/app.js",
+      "default": "./dist/app.js"
+    },
+    "./config": {
+      "types": "./dist/config.d.ts",
+      "import": "./dist/config.js",
+      "default": "./dist/config.js"
+    },
+    "./adapters/stepup": {
+      "types": "./dist/adapters/stepup.d.ts",
+      "import": "./dist/adapters/stepup.js",
+      "default": "./dist/adapters/stepup.js"
+    }
+  },
+  "files": [
+    "dist"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "start": "node dist/server.js"
+  },
+  "dependencies": {
+    "@fastify/cookie": "^11.0.2",
+    "@fastify/cors": "^10.0.2",
+    "@frown-detector/db": "0.1.0",
+    "@frown-detector/detection-engine": "0.1.0",
+    "@frown-detector/flow-engine": "0.1.0",
+    "@frown-detector/shared-types": "0.1.0",
+    "fastify": "^5.2.1",
+    "zod": "^3.24.2"
+  }
+}

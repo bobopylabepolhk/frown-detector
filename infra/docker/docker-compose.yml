@@ -1,0 +1,151 @@
+# Frown Detector — RF Self-Hosted Deployment Compose Stack
+# Strictly zero foreign CDN/cloud runtime dependencies (152-FZ / RKN TSPU resilient).
+# All services run inside Russian Federation cloud infrastructure (Selectel / Yandex Cloud / Timeweb).
+
+name: frown-detector
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-frown_detector}
+      POSTGRES_USER: ${POSTGRES_USER:-frown}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-change_me_in_prod}
+    volumes:
+      - pg_data:/var/lib/postgresql/data
+      - ../../packages/db/migrations/pg/001_init.sql:/docker-entrypoint-initdb.d/001_init.sql:ro
+    ports:
+      - "127.0.0.1:5432:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-frown} -d ${POSTGRES_DB:-frown_detector}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - internal
+
+  valkey:
+    image: valkey/valkey:8-alpine
+    restart: unless-stopped
+    command: ["valkey-server", "--appendonly", "yes", "--requirepass", "${REDIS_PASSWORD:-change_me_in_prod}"]
+    volumes:
+      - valkey_data:/data
+    ports:
+      - "127.0.0.1:6379:6379"
+    healthcheck:
+      test: ["CMD", "valkey-cli", "-a", "${REDIS_PASSWORD:-change_me_in_prod}", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - internal
+
+  clickhouse:
+    image: clickhouse/clickhouse-server:24.8-alpine
+    restart: unless-stopped
+    environment:
+      CLICKHOUSE_DB: ${CLICKHOUSE_DB:-frown_telemetry}
+      CLICKHOUSE_USER: ${CLICKHOUSE_USER:-frown}
+      CLICKHOUSE_PASSWORD: ${CLICKHOUSE_PASSWORD:-change_me_in_prod}
+    volumes:
+      - ch_data:/var/lib/clickhouse
+      - ../../packages/db/migrations/ch/001_init.sql:/docker-entrypoint-initdb.d/001_init.sql:ro
+    ports:
+      - "127.0.0.1:8123:8123"
+      - "127.0.0.1:9000:9000"
+    healthcheck:
+      test: ["CMD", "wget", "--spider", "-q", "http://localhost:8123/ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - internal
+
+  collector-api:
+    build:
+      context: ../..
+      dockerfile: apps/collector-api/Dockerfile
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+      valkey:
+        condition: service_healthy
+      clickhouse:
+        condition: service_healthy
+    environment:
+      NODE_ENV: production
+      PORT: "3001"
+      HOST: "0.0.0.0"
+      DATABASE_URL: postgres://${POSTGRES_USER:-frown}:${POSTGRES_PASSWORD:-change_me_in_prod}@postgres:5432/${POSTGRES_DB:-frown_detector}
+      REDIS_URL: redis://:${REDIS_PASSWORD:-change_me_in_prod}@valkey:6379
+      CLICKHOUSE_URL: http://clickhouse:8123
+      CLICKHOUSE_DB: ${CLICKHOUSE_DB:-frown_telemetry}
+      CLICKHOUSE_USER: ${CLICKHOUSE_USER:-frown}
+      CLICKHOUSE_PASSWORD: ${CLICKHOUSE_PASSWORD:-change_me_in_prod}
+      INTERNAL_EDGE_HMAC_KEY: ${INTERNAL_EDGE_HMAC_KEY:?set INTERNAL_EDGE_HMAC_KEY}
+      FD_PASS_TOKEN_SECRET: ${FD_PASS_TOKEN_SECRET:?set FD_PASS_TOKEN_SECRET}
+      FD_SESSION_TOKEN_SECRET: ${FD_SESSION_TOKEN_SECRET:?set FD_SESSION_TOKEN_SECRET}
+      FD_GLOBAL_PEPPER: ${FD_GLOBAL_PEPPER:?set FD_GLOBAL_PEPPER}
+      FD_DAILY_IP_SALT: ${FD_DAILY_IP_SALT:?set FD_DAILY_IP_SALT}
+    ports:
+      - "127.0.0.1:3001:3001"
+    networks:
+      - internal
+
+  tls-ingress:
+    build:
+      context: ../../services/tls-ingress
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    depends_on:
+      - collector-api
+    environment:
+      LISTEN_ADDR: ":443"
+      UPSTREAM_URL: http://collector-api:3001
+      INTERNAL_EDGE_HMAC_KEY: ${INTERNAL_EDGE_HMAC_KEY:?set INTERNAL_EDGE_HMAC_KEY}
+      FD_DAILY_IP_SALT: ${FD_DAILY_IP_SALT:?set FD_DAILY_IP_SALT}
+      FD_TENANT_PEPPER: ${FD_GLOBAL_PEPPER:?set FD_GLOBAL_PEPPER}
+      TLS_ECH_DISABLED: "true" # Hard requirement for RKN/TSPU compatibility
+      ACME_EMAIL: ${ACME_EMAIL:-ops@platform.ru}
+      MMDB_PATH: /data/GeoLite2-ASN.mmdb
+    volumes:
+      - acme_certs:/certs
+      - mmdb_data:/data:ro
+    ports:
+      - "443:443"
+      - "80:80"
+    networks:
+      - internal
+      - public
+
+  admin:
+    build:
+      context: ../..
+      dockerfile: apps/admin/Dockerfile
+    restart: unless-stopped
+    depends_on:
+      - collector-api
+    environment:
+      NODE_ENV: production
+      PORT: "3000"
+      NEXT_PUBLIC_API_ENDPOINT: ${PUBLIC_API_ENDPOINT:-https://api.platform.ru}
+      COLLECTOR_INTERNAL_URL: http://collector-api:3001
+    ports:
+      - "127.0.0.1:3000:3000"
+    networks:
+      - internal
+      - public
+
+volumes:
+  pg_data:
+  valkey_data:
+  ch_data:
+  acme_certs:
+  mmdb_data:
+
+networks:
+  internal:
+    internal: true
+  public:
