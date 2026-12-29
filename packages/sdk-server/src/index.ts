@@ -1,8 +1,12 @@
-export { verifyRequest } from './verify.js';
+export { verifyRequest, formatAgentChallengeResponse } from './verify.js';
+export { createAgentLeadMcpHandler } from './mcp.js';
 export { verifyWebhookSignature, signWebhookPayload } from './webhook.js';
 export { hashTransientPii, redactPiiForLog } from './pii.js';
 
 export type {
+  AgentChallengeResponseBody,
+  AgentChannel,
+  VerifiedAgentInfo,
   FrownDecision,
   FrownVerdict,
   CoverageGap,
@@ -15,3 +19,4 @@ export type {
   VerifyTestOptions,
   VerifyRequestOptions,
 } from './types.js';
+export type { AgentLeadMcpHandlerOptions } from './mcp.js';

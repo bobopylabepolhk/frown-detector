@@ -22,6 +22,7 @@ import (
 	"frown-detector/tls-ingress/internal/ja4"
 	"frown-detector/tls-ingress/internal/signer"
 	"frown-detector/tls-ingress/internal/tcpinfo"
+	"frown-detector/tls-ingress/internal/verifiedbot"
 )
 
 const (
@@ -48,13 +49,14 @@ type ConnMeta struct {
 
 // Server wraps the TLS-terminating collector ingress HTTP server and reverse proxy.
 type Server struct {
-	cfg        *config.Config
-	logger     *slog.Logger
-	classifier asn.Classifier
-	signer     *signer.Signer
-	httpServer *http.Server
-	h2Server   *http.Server
-	proxy      *httputil.ReverseProxy
+	cfg         *config.Config
+	logger      *slog.Logger
+	classifier  asn.Classifier
+	verifiedBot *verifiedbot.Verifier
+	signer      *signer.Signer
+	httpServer  *http.Server
+	h2Server    *http.Server
+	proxy       *httputil.ReverseProxy
 
 	h2Once     sync.Once
 	h2Listener *chanListener
@@ -74,7 +76,12 @@ func NewServer(cfg *config.Config, classifier asn.Classifier, logger *slog.Logge
 		cfg:        cfg,
 		logger:     logger,
 		classifier: classifier,
-		signer:     signer.New(cfg.InternalEdgeHMACKey, cfg.DailyIPSalt, cfg.TenantPepper, cfg.PassTransientIP),
+		verifiedBot: verifiedbot.New(verifiedbot.Options{
+			EnableFCrDNS:  cfg.VerifiedBotEnableFCrDNS,
+			FCrDNSTimeout: cfg.VerifiedBotFCrDNSTimeout,
+			CacheHMACKey:  []byte(cfg.DailyIPSalt),
+		}),
+		signer: signer.New(cfg.InternalEdgeHMACKey, cfg.DailyIPSalt, cfg.TenantPepper, cfg.PassTransientIP),
 	}
 
 	transport := &http.Transport{
@@ -177,6 +184,11 @@ func (s *Server) ensureH2Listener(addr net.Addr) *chanListener {
 		}()
 	})
 	return s.h2Listener
+}
+
+// SetVerifiedBotVerifier replaces the Layer 0 verified bot/agent verifier used by the server.
+func (s *Server) SetVerifiedBotVerifier(v *verifiedbot.Verifier) {
+	s.verifiedBot = v
 }
 
 // ListenAndServe starts the ingress listener (TLS with ClientHello JA4 peeking and
@@ -286,22 +298,30 @@ func (s *Server) buildHandler() http.Handler {
 		asnRes := s.classifier.Lookup(meta.RemoteIP)
 		ja4h := http2fp.ComputeJA4H(r, wireHeaderOrder)
 
+		var vbRes verifiedbot.Result
+		if s.verifiedBot != nil {
+			vbRes = s.verifiedBot.Verify(r.Context(), meta.RemoteIP, r.UserAgent())
+		}
+
 		sigMeta := signer.Metadata{
-			ClientIP:    meta.RemoteIP,
-			JA4:         meta.JA4,
-			JA4H:        ja4h,
-			H2:          h2Akamai,
-			TCPTTL:      meta.TCP.TTL,
-			HasTCPTTL:   meta.TCP.TTLAvailable,
-			TCPRTTUS:    meta.TCP.RTTMicros,
-			HasTCPRTTUS: meta.TCP.Available,
-			TLSRTTUS:    meta.TLSRTTUS,
-			HasTLSRTTUS: meta.HasTLSRTT,
-			ASN:         asnRes.ASN,
-			ASNType:     string(asnRes.ASNType),
-			GeoCC:       asnRes.GeoCC,
-			GeoRegion:   asnRes.GeoRegion,
-			Timestamp:   time.Now(),
+			ClientIP:              meta.RemoteIP,
+			JA4:                   meta.JA4,
+			JA4H:                  ja4h,
+			H2:                    h2Akamai,
+			TCPTTL:                meta.TCP.TTL,
+			HasTCPTTL:             meta.TCP.TTLAvailable,
+			TCPRTTUS:              meta.TCP.RTTMicros,
+			HasTCPRTTUS:           meta.TCP.Available,
+			TLSRTTUS:              meta.TLSRTTUS,
+			HasTLSRTTUS:           meta.HasTLSRTT,
+			ASN:                   asnRes.ASN,
+			ASNType:               string(asnRes.ASNType),
+			GeoCC:                 asnRes.GeoCC,
+			GeoRegion:             asnRes.GeoRegion,
+			VerifiedAgent:         vbRes.Name,
+			VerifiedAgentCategory: vbRes.Category,
+			VerifiedAgentMethod:   vbRes.Method,
+			Timestamp:             time.Now(),
 		}
 
 		s.signer.Apply(r.Header, sigMeta)
@@ -331,6 +351,9 @@ func (s *Server) buildHandler() http.Handler {
 			"tcp_info_avail", meta.TCP.Available,
 			"tls_rtt_us", meta.TLSRTTUS,
 			"ip_hmac_prefix", ipHMACPrefix,
+			"verified_agent", vbRes.Name,
+			"verified_agent_category", vbRes.Category,
+			"verified_agent_method", vbRes.Method,
 		)
 	})
 }

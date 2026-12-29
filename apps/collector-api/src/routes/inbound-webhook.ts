@@ -1,12 +1,14 @@
 import type { FastifyInstance } from 'fastify';
-import type {
-  ControlPlaneStore,
-  DetectionEngine,
-  HotStateStore,
-  OutboundWebhookPayload,
-  SignalInput,
-  TelemetryStore,
-  ZeroPiiHashes,
+import {
+  VERIFIED_AGENT_CATEGORIES,
+  type ControlPlaneStore,
+  type DetectionEngine,
+  type HotStateStore,
+  type OutboundWebhookPayload,
+  type SignalInput,
+  type TelemetryStore,
+  type VerifiedAgentInfo,
+  type ZeroPiiHashes,
 } from '@frown-detector/shared-types';
 import {
   generateDecisionId,
@@ -26,6 +28,8 @@ import {
 import type { AuditLogger } from '../logger.js';
 import { safeSecretEqual } from '../rbac.js';
 import type { FetchLike } from '../adapters/stepup.js';
+import { getEdgeMetadata } from '../edge-auth.js';
+import { WebBotAuthVerifier } from '../web-bot-auth.js';
 import {
   collectVelocityAndGtg,
   isSafeOutboundWebhookUrl,
@@ -42,6 +46,7 @@ export interface InboundWebhookDeps {
   telemetry: TelemetryStore;
   detectionEngine: DetectionEngine;
   flowEngine: ExtendedFlowEngine;
+  webBotAuthVerifier?: WebBotAuthVerifier;
   audit: AuditLogger;
   fetchImpl?: FetchLike;
   now?: () => number;
@@ -94,7 +99,7 @@ function hasFilledHoneypot(fields: Record<string, unknown>): boolean {
 /**
  * Zero-PII Inbound Webhook Relay (Tilda / Marquiz / Bitrix / Custom) — Spec 05 §4.
  *
- * Strictly enforces ADR-008:
+ * Strictly enforces Zero-PII Pass-Through (152-FZ):
  * - Raw payload is parsed ONLY in RAM.
  * - Phone/email are immediately HMAC-hashed in RAM; ZERO raw PII written to DB, Redis, CH, or logs.
  * - Missing/stripped `_fd_token` triggers `SCRIPT_STRIPPED_MISSING` (respects `project.failMode`).
@@ -113,6 +118,7 @@ export function registerInboundWebhookRoutes(
     telemetry,
     detectionEngine,
     flowEngine,
+    webBotAuthVerifier,
     audit,
   } = deps;
   const fetchFn = deps.fetchImpl ?? globalThis.fetch;
@@ -257,6 +263,27 @@ export function registerInboundWebhookRoutes(
           validRawCls ??
           detectionEngine.computeClusterId({}, tenantPepper);
 
+        const edge = getEdgeMetadata(request);
+        let verifiedAgent: VerifiedAgentInfo | undefined;
+        if (webBotAuthVerifier && WebBotAuthVerifier.hasSignatureHeaders(request.headers)) {
+          const expectedOrigins = project.cnameHost
+            ? [...project.allowedOrigins, `https://${project.cnameHost}`]
+            : project.allowedOrigins;
+          const wba = await webBotAuthVerifier.verifyRequest(request.headers, hotState, {
+            allowedOrigins: expectedOrigins,
+          });
+          if (wba.verified && wba.agent) {
+            verifiedAgent = wba.agent;
+          }
+        }
+        if (!verifiedAgent) {
+          verifiedAgent = edge.verifiedAgent;
+        }
+        const agentAssisted = Boolean(
+          verifiedAgent?.verified &&
+            verifiedAgent.category === VERIFIED_AGENT_CATEGORIES.USER_ACTION_AGENT
+        );
+
         const { redisDown, velocity, velocityCounts, globalThreat } =
           await collectVelocityAndGtg({
             hotState,
@@ -265,6 +292,9 @@ export function registerInboundWebhookRoutes(
             clusterId,
             hashes,
             nowMs,
+            projectId: project.id,
+            verifiedAgentName: verifiedAgent?.verified ? verifiedAgent.name : undefined,
+            agentAssisted,
           });
 
         const overrideAction = await lookupOverrideAction(
@@ -278,6 +308,7 @@ export function registerInboundWebhookRoutes(
         const scriptStripped = !fdToken;
         const signalInput: SignalInput = {
           triggerType: 'webhook_inbound',
+          ...(verifiedAgent ? { verifiedAgent } : {}),
           deception: {
             ...(honeypotFilled ? { honeypotFilled: true } : {}),
           },
@@ -334,6 +365,7 @@ export function registerInboundWebhookRoutes(
             utmSource,
             utmMedium,
             utmCampaign,
+            yclid,
             placement,
           },
           payloadIntegrity: {
@@ -341,6 +373,8 @@ export function registerInboundWebhookRoutes(
           },
           payloadHashes: hashes,
           avgCpaRub: project.avgCpaRub,
+          ...(verifiedAgent ? { verifiedAgent } : {}),
+          ...(agentAssisted ? { agentAssisted: true } : {}),
         };
 
         const flowResult = flowEngine.evaluate(activeFlow.graph, flowCtx, {
@@ -350,14 +384,19 @@ export function registerInboundWebhookRoutes(
         });
 
         // For synchronous server-to-server inbound webhooks, map unresolved challenge -> quarantine_crm
+        // (NEVER silently allow unconfirmed verified-agent or agent-assisted challenges even on fail_open projects)
         const effectiveVerdict =
           flowResult.verdict === 'challenge'
-            ? project.failMode === 'fail_closed'
+            ? project.failMode === 'fail_closed' || verifiedAgent?.verified || agentAssisted
               ? 'quarantine_crm'
               : 'allow'
             : flowResult.verdict;
         const effectiveAllowPixel =
-          effectiveVerdict === 'allow' ? flowResult.allowPixel : false;
+          verifiedAgent?.verified || agentAssisted
+            ? false
+            : effectiveVerdict === 'allow'
+              ? flowResult.allowPixel
+              : false;
         const effectiveStage =
           effectiveVerdict === 'quarantine_crm'
             ? flowResult.crmStage ?? 'quarantine'
@@ -440,6 +479,13 @@ export function registerInboundWebhookRoutes(
             allow_pixel: effectiveAllowPixel,
             flow_version: activeFlow.version,
             admin_inspect_url: `${config.adminBaseUrl}/forensics/${decisionId}`,
+            ...(agentAssisted ? { agent_assisted: true } : {}),
+            ...(verifiedAgent?.verified
+              ? {
+                  verified_agent_name: verifiedAgent.name,
+                  verified_agent_category: verifiedAgent.category,
+                }
+              : {}),
           },
           lead: {
             ...(formName ? { form_name: formName } : {}),

@@ -635,7 +635,7 @@ describe('sdk-client adversarial suite', () => {
     it('uses randomized autofill-safe name and required ARIA/tabindex/autocomplete attributes', () => {
       const form = document.createElement('form');
       document.body.appendChild(form);
-      const hp = mountHoneypot(form, { hiddenLinkTrap: true });
+      const hp = mountHoneypot(form, { hiddenLinkTrap: true, onlyOnPaidAttribution: false });
       expect(hp).not.toBeNull();
       expect(hp!.fieldName).toMatch(/^fd_hp_[a-z0-9]{10}$/);
       expect(hp!.fieldName).not.toMatch(/email|phone|name|address|zip/i);
@@ -643,6 +643,9 @@ describe('sdk-client adversarial suite', () => {
       const wrap = form.querySelector('[data-fd-hp-wrap="1"]') as HTMLElement;
       const input = form.querySelector('input[data-fd-hp="1"]') as HTMLInputElement;
       expect(wrap.getAttribute('aria-hidden')).toBe('true');
+      expect(wrap.hasAttribute('hidden')).toBe(true);
+      expect(wrap.hasAttribute('inert')).toBe(true);
+      expect(wrap.style.display).toBe('none');
       expect(wrap.style.pointerEvents).toBe('none');
       expect(input.getAttribute('tabindex')).toBe('-1');
       expect(input.getAttribute('autocomplete')).toBe('off');
@@ -670,8 +673,15 @@ describe('sdk-client adversarial suite', () => {
       const form = document.createElement('form');
       document.body.appendChild(form);
       const firstCb = vi.fn();
-      const hp1 = mountHoneypot(form, { hiddenLinkTrap: true, onTriggered: firstCb });
-      const hp2 = mountHoneypot(form, { hiddenLinkTrap: true });
+      const hp1 = mountHoneypot(form, {
+        hiddenLinkTrap: true,
+        onlyOnPaidAttribution: false,
+        onTriggered: firstCb,
+      });
+      const hp2 = mountHoneypot(form, {
+        hiddenLinkTrap: true,
+        onlyOnPaidAttribution: false,
+      });
       expect(hp2!.fieldName).toBe(hp1!.fieldName);
 
       // Click trap to set data-fd-trap-hit="1"

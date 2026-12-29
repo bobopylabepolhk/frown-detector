@@ -1,5 +1,13 @@
 export { initFrownDetector } from './client.js';
-export { mountHoneypot } from './honeypot.js';
+export { mountHoneypot, hasPaidAttribution } from './honeypot.js';
+export { annotateWebMcpForm, registerAgentLeadTool } from './webmcp.js';
+export type {
+  WebMcpFormOptions,
+  WebMcpToolContext,
+  WebMcpToolDefinition,
+  AgentLeadToolOptions,
+  AgentLeadToolHandle,
+} from './webmcp.js';
 export { BehavioralCollector } from './behavior.js';
 export { runWorkerProbe } from './worker-probe.js';
 export { collectMainProbes, diffMainAndWorker } from './probes.js';
@@ -32,6 +40,7 @@ export type {
   WorkerProbeResult,
   MainProbeResult,
   HoneypotHandle,
+  HiddenLinkTrapConfig,
   MountHoneypotOptions,
   PassTokenClaims,
   EventContextPayload,

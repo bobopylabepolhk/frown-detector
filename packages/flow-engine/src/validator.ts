@@ -1,6 +1,7 @@
 import {
   FLOW_NODE_CONFIG_SCHEMAS,
   FlowGraphDocumentSchema,
+  STEPUP_CONFIG_PROVIDERS,
   TERMINAL_NODE_TYPES,
   TRIGGER_NODE_TYPES,
   type FlowEdge,
@@ -24,7 +25,7 @@ const MAX_SCAN_DEPTH = 64;
 const FORBIDDEN_PROTO_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 
 /**
- * Config keys that indicate raw PII inspection/persistence (ADR-008 Zero-PII).
+ * Config keys that indicate raw PII inspection/persistence (Strict Zero-PII Pass-Through / 152-FZ).
  * Explicitly allowed hashed/boolean keys (phoneHash, requirePhoneHash,
  * requireValidRuPhone, blockDisposableEmailHash, etc.) are exempted.
  */
@@ -252,19 +253,40 @@ function findPrototypePollutionKey(value: unknown, rootPath = 'config'): ProtoSc
   return null;
 }
 
+function decodePercentEncodedSafe(raw: string): string {
+  let current = raw;
+  for (let pass = 0; pass < 2; pass++) {
+    if (!current.includes('%')) break;
+    let next: string;
+    try {
+      next = decodeURIComponent(current);
+    } catch {
+      next = current.replace(/%([0-9a-fA-F]{2})/g, (_m, hex: string) =>
+        String.fromCharCode(parseInt(hex, 16))
+      );
+    }
+    if (next === current) break;
+    current = next;
+  }
+  return current;
+}
+
 function findRawPiiStringViolation(
   value: string,
   path: string,
   allowFieldRefLiterals = false
 ): string | null {
-  if (RAW_EMAIL_VALUE_PATTERN.test(value)) {
-    return `Literal email address detected at ${path}`;
-  }
-  if (RAW_RU_PHONE_VALUE_PATTERN.test(value) || RAW_INTL_PHONE_VALUE_PATTERN.test(value)) {
-    return `Literal phone number detected at ${path}`;
-  }
-  if (RAW_IPV4_VALUE_PATTERN.test(value)) {
-    return `Literal IPv4 address detected at ${path}`;
+  const candidates = value.includes('%') ? [value, decodePercentEncodedSafe(value)] : [value];
+  for (const candidate of candidates) {
+    if (RAW_EMAIL_VALUE_PATTERN.test(candidate)) {
+      return `Literal email address detected at ${path}`;
+    }
+    if (RAW_RU_PHONE_VALUE_PATTERN.test(candidate) || RAW_INTL_PHONE_VALUE_PATTERN.test(candidate)) {
+      return `Literal phone number detected at ${path}`;
+    }
+    if (RAW_IPV4_VALUE_PATTERN.test(candidate)) {
+      return `Literal IPv4 address detected at ${path}`;
+    }
   }
   if (
     !allowFieldRefLiterals &&
@@ -380,12 +402,15 @@ export function getRequiredHandlesForNode(node: FlowNode): string[] {
       return ['exceeded', 'ok'];
     case 'payload_integrity_check':
       return ['valid', 'invalid'];
+    case 'verified_agent_branch':
+      return ['geo_crawler', 'ad_verifier', 'user_action_agent', 'unverified'];
     case 'challenge_pow':
     case 'challenge_smartcaptcha':
     case 'challenge_micro_ux':
       return ['pass', 'fail'];
     case 'challenge_flashcall_sms':
     case 'challenge_telegram_deeplink':
+    case 'challenge_magic_link':
       return ['pass', 'fail', 'timeout'];
     case 'tarpit':
     case 'mask_or_swap_dom':
@@ -414,7 +439,11 @@ export function getRequiredProviderForNode(node: FlowNode): StepUpConfigProvider
     }
     case 'challenge_telegram_deeplink': {
       const p = cfg.provider;
-      return (typeof p === 'string' ? p : 'telegram_bot') as StepUpConfigProvider;
+      return (typeof p === 'string' ? p : STEPUP_CONFIG_PROVIDERS.TELEGRAM_BOT) as StepUpConfigProvider;
+    }
+    case 'challenge_magic_link': {
+      const p = cfg.provider;
+      return (typeof p === 'string' ? p : STEPUP_CONFIG_PROVIDERS.MAGIC_LINK) as StepUpConfigProvider;
     }
     default:
       return null;

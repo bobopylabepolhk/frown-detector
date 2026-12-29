@@ -1,7 +1,58 @@
-import type { HoneypotHandle, MountHoneypotOptions } from './types.js';
+import type { HiddenLinkTrapConfig, HoneypotHandle, MountHoneypotOptions } from './types.js';
 
 const MOUNTED_ATTR = 'data-fd-hp-mounted';
+const PAID_UTM_MEDIUMS = new Set(['rsya', 'cpc', 'yan']);
 const mountedHandles = new WeakMap<HTMLFormElement, HoneypotHandle>();
+
+/**
+ * Returns true when URL search params indicate paid ad attribution (`yclid`, `gclid`,
+ * or `utm_medium` in `['rsya', 'cpc', 'yan']`).
+ */
+export function hasPaidAttribution(search?: string): boolean {
+  try {
+    const raw =
+      typeof search === 'string'
+        ? search
+        : typeof location !== 'undefined' && typeof location.search === 'string'
+          ? location.search
+          : '';
+    if (!raw) return false;
+    const params = new URLSearchParams(raw);
+    for (const [rawKey, rawVal] of params.entries()) {
+      const key = rawKey.trim().toLowerCase();
+      if ((key === 'yclid' || key === 'gclid') && rawVal.trim().length > 0) {
+        return true;
+      }
+      if (key === 'utm_medium' && PAID_UTM_MEDIUMS.has(rawVal.trim().toLowerCase())) {
+        return true;
+      }
+    }
+    return false;
+  } catch {
+    return false;
+  }
+}
+
+function resolveHiddenLinkTrap(options: MountHoneypotOptions): {
+  shouldMount: boolean;
+  text: string;
+} {
+  const raw = options.hiddenLinkTrap;
+  if (!raw) return { shouldMount: false, text: '' };
+
+  const cfg: HiddenLinkTrapConfig = typeof raw === 'object' ? raw : { enabled: true };
+  if (cfg.enabled === false) return { shouldMount: false, text: '' };
+
+  const onlyOnPaid = options.onlyOnPaidAttribution ?? cfg.onlyOnPaidAttribution ?? true;
+  if (onlyOnPaid && !hasPaidAttribution()) {
+    return { shouldMount: false, text: '' };
+  }
+
+  return {
+    shouldMount: true,
+    text: typeof cfg.text === 'string' ? cfg.text : '',
+  };
+}
 
 function randomToken(len = 8): string {
   const chars = 'abcdefghijklmnopqrstuvwxyz0123456789';
@@ -56,7 +107,10 @@ export function mountHoneypot(
   const fieldName = `fd_hp_${randomToken(10)}`;
   const wrap = document.createElement('div');
   wrap.setAttribute('aria-hidden', 'true');
+  wrap.setAttribute('hidden', '');
+  wrap.setAttribute('inert', '');
   wrap.setAttribute('data-fd-hp-wrap', '1');
+  wrap.style.display = 'none';
   wrap.style.position = 'absolute';
   wrap.style.left = '-9999px';
   wrap.style.top = '-9999px';
@@ -96,13 +150,14 @@ export function mountHoneypot(
     options.onTriggered?.('link_trap');
   };
 
-  if (options.hiddenLinkTrap) {
+  const trapConfig = resolveHiddenLinkTrap(options);
+  if (trapConfig.shouldMount) {
     trapLink = document.createElement('a');
     trapLink.href = '#fd-action-verify';
     trapLink.setAttribute('aria-hidden', 'true');
     trapLink.setAttribute('tabindex', '-1');
     trapLink.setAttribute('data-fd-trap', '1');
-    trapLink.textContent = 'Continue';
+    trapLink.textContent = trapConfig.text;
     trapLink.addEventListener('click', onTrapClick);
     wrap.appendChild(trapLink);
   }

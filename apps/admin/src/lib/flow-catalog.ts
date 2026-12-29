@@ -1,11 +1,19 @@
 import {
+  FLOW_BLUEPRINTS,
+  type FlowBlueprintDefinition,
+} from '@frown-detector/flow-engine/blueprints';
+import {
   ACTION_NODE_TYPES,
   CONDITION_NODE_TYPES,
   FLOW_NODE_CONFIG_SCHEMAS,
   FlowGraphDocumentSchema,
+  STEPUP_CONFIG_PROVIDERS,
+  STEPUP_NODE_TYPE_MAP,
   STEPUP_NODE_TYPES,
   TERMINAL_NODE_TYPES,
   TRIGGER_NODE_TYPES,
+  VelocityGateConfigSchema,
+  type BlueprintCategory,
   type FlowEdge,
   type FlowGraphDocument,
   type FlowNode,
@@ -16,8 +24,20 @@ import {
 } from '@frown-detector/shared-types';
 
 // ---------------------------------------------------------------------------
-// 25-Node Categorized Palette Catalog (Spec 04 §2)
+// 27-Node Categorized Palette Catalog (Spec 04 §2, incl. Layer 0 verified-agent & magic-link nodes)
 // ---------------------------------------------------------------------------
+
+export const VELOCITY_GATE_DIMENSIONS = VelocityGateConfigSchema.shape.dimension.options;
+export type VelocityGateDimension = (typeof VELOCITY_GATE_DIMENSIONS)[number];
+
+export interface AdminFlowBlueprintDefinition {
+  id: string;
+  name: string;
+  category: BlueprintCategory;
+  description: string;
+  requiredProviders: StepUpConfigProvider[];
+  graph: FlowGraphDocument;
+}
 
 export type FlowNodeCategory = 'trigger' | 'condition' | 'stepup' | 'action';
 
@@ -121,7 +141,7 @@ export const FLOW_NODE_CATALOG: Readonly<Record<FlowNodeType, FlowNodeMeta>> = {
     defaultConfig: { routePattern: '/api/*' },
   },
 
-  // Conditions (7)
+  // Conditions (8)
   device_override_check: {
     type: 'device_override_check',
     category: 'condition',
@@ -178,7 +198,8 @@ export const FLOW_NODE_CATALOG: Readonly<Record<FlowNodeType, FlowNodeMeta>> = {
     type: 'velocity_gate',
     category: 'condition',
     title: 'Velocity Gate',
-    description: 'Redis sliding-window limit (device, cluster, phone_hash, subnet).',
+    description:
+      'Redis sliding-window limit (device, cluster, phone_hash, subnet, verified_agent, agent_assisted_session).',
     isTerminal: false,
     defaultHandles: ['exceeded', 'ok'],
     defaultConfig: { dimension: 'phone_hash', limit: 2, windowSec: 86400 },
@@ -196,8 +217,18 @@ export const FLOW_NODE_CATALOG: Readonly<Record<FlowNodeType, FlowNodeMeta>> = {
       rejectMissingFdToken: true,
     },
   },
+  verified_agent_branch: {
+    type: 'verified_agent_branch',
+    category: 'condition',
+    title: 'Verified Agent Branch',
+    description:
+      'Routes Layer 0 verified crawlers, ad verifiers, and user-action agents.',
+    isTerminal: false,
+    defaultHandles: ['geo_crawler', 'ad_verifier', 'user_action_agent', 'unverified'],
+    defaultConfig: { enforceStrictRateLimit: true },
+  },
 
-  // Step-Ups (5)
+  // Step-Ups (6)
   challenge_pow: {
     type: 'challenge_pow',
     category: 'stepup',
@@ -245,6 +276,21 @@ export const FLOW_NODE_CATALOG: Readonly<Record<FlowNodeType, FlowNodeMeta>> = {
     defaultHandles: ['pass', 'fail', 'timeout'],
     defaultConfig: { provider: 'telegram_bot', ttlSec: 600 },
     requiredProvider: 'telegram_bot',
+  },
+  challenge_magic_link: {
+    type: STEPUP_NODE_TYPE_MAP.MAGIC_LINK,
+    category: 'stepup',
+    title: 'Magic-Link Confirmation',
+    description:
+      'Out-of-band human confirmation URL for agent-assisted sessions (HTTP 202, allowPixel: false).',
+    isTerminal: false,
+    defaultHandles: ['pass', 'fail', 'timeout'],
+    defaultConfig: {
+      provider: STEPUP_CONFIG_PROVIDERS.MAGIC_LINK,
+      ttlSec: 600,
+      confirmUrlBase: '',
+    },
+    requiredProvider: STEPUP_CONFIG_PROVIDERS.MAGIC_LINK,
   },
 
   // Actions (7)
@@ -361,12 +407,15 @@ export function getOutgoingHandlesForNode(node: FlowNode): string[] {
       return ['exceeded', 'ok'];
     case 'payload_integrity_check':
       return ['valid', 'invalid'];
+    case 'verified_agent_branch':
+      return ['geo_crawler', 'ad_verifier', 'user_action_agent', 'unverified'];
     case 'challenge_pow':
     case 'challenge_smartcaptcha':
     case 'challenge_micro_ux':
       return ['pass', 'fail'];
     case 'challenge_flashcall_sms':
     case 'challenge_telegram_deeplink':
+    case 'challenge_magic_link':
       return ['pass', 'fail', 'timeout'];
     case 'tarpit':
     case 'mask_or_swap_dom':
@@ -746,3 +795,147 @@ export function safeParseFlowJson(rawJson: string): {
     };
   }
 }
+
+// ---------------------------------------------------------------------------
+// Blueprint 5: GEO & Agent-Safe Lead Funnel (Layer 0 Verified Agents & OOB Magic-Link Confirmation)
+// ---------------------------------------------------------------------------
+
+export const GEO_AGENT_SAFE_BLUEPRINT: AdminFlowBlueprintDefinition = {
+  id: 'geo-agent-safe',
+  name: 'GEO & Agent-Safe Lead Funnel',
+  category: 'geo_agent_safe',
+  description:
+    'Protects paid CPA funnels without cloaking search/GEO crawlers or ad verifiers. Applies stricter velocity gates to verified agents and agent-assisted sessions, splits paid vs. organic UTM traffic, and routes gray/agent submissions to non-deceptive OOB Magic-Link confirmation.',
+  requiredProviders: [STEPUP_CONFIG_PROVIDERS.MAGIC_LINK],
+  graph: {
+    schemaVersion: '1.0',
+    flowId: 'bp_geo_agent_safe',
+    version: 1,
+    name: 'GEO & Agent-Safe Lead Funnel',
+    entryNodeId: 'trig_submit',
+    maxSteps: 20,
+    nodes: [
+      {
+        id: 'trig_submit',
+        type: 'on_form_submit',
+        label: 'Form / WebMCP / MCP Submit',
+        position: { x: 0, y: 240 },
+        config: { formIdPattern: '*', requirePhoneHash: true },
+      },
+      {
+        id: 'va_branch',
+        type: 'verified_agent_branch',
+        label: 'Verified Agent Branch',
+        position: { x: 260, y: 240 },
+        config: { enforceStrictRateLimit: true },
+      },
+      {
+        id: 'vel_verified_agent',
+        type: 'velocity_gate',
+        label: 'Verified Agent Rate Cap',
+        position: { x: 560, y: 200 },
+        config: { dimension: 'verified_agent', limit: 5, windowSec: 3600 },
+      },
+      {
+        id: 'utm_split',
+        type: 'utm_source_branch',
+        label: 'Paid vs Organic Split',
+        position: { x: 560, y: 380 },
+        config: {
+          field: 'utm_medium',
+          cases: [{ handle: 'paid', equals: ['rsya', 'yan', 'cpc', 'search'] }],
+        },
+      },
+      {
+        id: 'score_paid',
+        type: 'risk_score_branch',
+        label: 'Paid Risk Thresholds',
+        position: { x: 860, y: 300 },
+        config: {
+          branches: [
+            { handle: 'high', minScore: 70 },
+            { handle: 'gray', minScore: 35 },
+          ],
+          lowConfidenceTo: 'gray',
+          minConfidence: 0.6,
+        },
+      },
+      {
+        id: 'vel_agent_session',
+        type: 'velocity_gate',
+        label: 'Agent-Assisted Session Cap',
+        position: { x: 860, y: 470 },
+        config: { dimension: 'agent_assisted_session', limit: 3, windowSec: 3600 },
+      },
+      {
+        id: 'ch_magic_link',
+        type: STEPUP_NODE_TYPE_MAP.MAGIC_LINK,
+        label: 'OOB Magic-Link Confirmation',
+        position: { x: 1180, y: 220 },
+        config: {
+          provider: STEPUP_CONFIG_PROVIDERS.MAGIC_LINK,
+          ttlSec: 600,
+          confirmUrlBase: '',
+        },
+      },
+      {
+        id: 'act_allow_crawler',
+        type: 'allow_and_gate_pixel',
+        label: 'Allow Crawler (No Pixel / No Mask)',
+        position: { x: 560, y: 40 },
+        config: { passTokenTtlSec: 300, emitWebhook: false },
+      },
+      {
+        id: 'act_allow_human',
+        type: 'allow_and_gate_pixel',
+        label: 'Allow Lead (+ Pixel if Human)',
+        position: { x: 1480, y: 180 },
+        config: { passTokenTtlSec: 300, emitWebhook: true },
+      },
+      {
+        id: 'act_quarantine',
+        type: 'quarantine_crm',
+        label: 'CRM Quarantine (No Pixel)',
+        position: { x: 1480, y: 360 },
+        config: { crmStage: 'quarantine', countSavedRub: false },
+      },
+      {
+        id: 'act_shadowban',
+        type: 'shadowban',
+        label: 'Shadowban (Paid Hard Fraud)',
+        position: { x: 1180, y: 440 },
+        config: {
+          message: 'Спасибо! Ваша заявка принята.',
+          countSavedRub: true,
+        },
+      },
+    ],
+    edges: [
+      { id: 'e_geo_1', source: 'trig_submit', sourceHandle: 'next', target: 'va_branch' },
+      { id: 'e_geo_2', source: 'va_branch', sourceHandle: 'geo_crawler', target: 'act_allow_crawler' },
+      { id: 'e_geo_3', source: 'va_branch', sourceHandle: 'ad_verifier', target: 'act_allow_crawler' },
+      { id: 'e_geo_4', source: 'va_branch', sourceHandle: 'user_action_agent', target: 'vel_verified_agent' },
+      { id: 'e_geo_5', source: 'va_branch', sourceHandle: 'unverified', target: 'utm_split' },
+      { id: 'e_geo_6', source: 'vel_verified_agent', sourceHandle: 'exceeded', target: 'act_quarantine' },
+      { id: 'e_geo_7', source: 'vel_verified_agent', sourceHandle: 'ok', target: 'ch_magic_link' },
+      { id: 'e_geo_8', source: 'utm_split', sourceHandle: 'paid', target: 'score_paid' },
+      { id: 'e_geo_9', source: 'utm_split', sourceHandle: 'default', target: 'vel_agent_session' },
+      { id: 'e_geo_10', source: 'score_paid', sourceHandle: 'high', target: 'act_shadowban' },
+      { id: 'e_geo_11', source: 'score_paid', sourceHandle: 'gray', target: 'ch_magic_link' },
+      { id: 'e_geo_12', source: 'score_paid', sourceHandle: 'else', target: 'act_allow_human' },
+      { id: 'e_geo_13', source: 'vel_agent_session', sourceHandle: 'exceeded', target: 'act_quarantine' },
+      { id: 'e_geo_14', source: 'vel_agent_session', sourceHandle: 'ok', target: 'ch_magic_link' },
+      { id: 'e_geo_15', source: 'ch_magic_link', sourceHandle: 'pass', target: 'act_allow_human' },
+      { id: 'e_geo_16', source: 'ch_magic_link', sourceHandle: 'fail', target: 'act_quarantine' },
+      { id: 'e_geo_17', source: 'ch_magic_link', sourceHandle: 'timeout', target: 'act_quarantine' },
+    ],
+  },
+};
+
+export const ADMIN_FLOW_BLUEPRINTS: ReadonlyArray<
+  FlowBlueprintDefinition | AdminFlowBlueprintDefinition
+> = Object.freeze(
+  FLOW_BLUEPRINTS.some((bp) => bp.category === 'geo_agent_safe')
+    ? [...FLOW_BLUEPRINTS]
+    : [...FLOW_BLUEPRINTS, GEO_AGENT_SAFE_BLUEPRINT]
+);

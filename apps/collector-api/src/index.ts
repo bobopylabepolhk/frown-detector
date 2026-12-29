@@ -9,7 +9,21 @@ export {
   resolveTenantPepper,
   resolveWebhookSecret,
   type CollectorConfig,
+  type WebBotAuthDirectoryDoc,
+  type WebBotAuthJwk,
 } from './config.js';
+export {
+  WebBotAuthVerifier,
+  buildRfc9421SignatureBase,
+  computeEd25519JwkThumbprint,
+  parseSignatureAgentOrigin,
+  parseSignatureHeader,
+  parseSignatureInputHeader,
+  type ParsedSignatureInput,
+  type WebBotAuthVerifierOptions,
+  type WebBotAuthVerifyHeaders,
+  type WebBotAuthVerifyResult,
+} from './web-bot-auth.js';
 export {
   createAuditLogger,
   createZeroPiiLoggerOptions,
@@ -27,6 +41,7 @@ export {
   getTransientIp,
   isEdgeVerified,
   parseEdgeMetadata,
+  type ParsedEdgeMetadata,
 } from './edge-auth.js';
 export {
   createApiKeyAuthPreHandler,
@@ -54,6 +69,7 @@ export {
   type AdminTokenPayload,
 } from './rbac.js';
 export {
+  DefaultMagicLinkAdapter,
   DefaultMicroUxAdapter,
   DefaultTelegramBotAdapter,
   HttpFlashCallAdapter,
@@ -65,6 +81,8 @@ export {
   type FlashCallInitiateResult,
   type FlashCallProvider,
   type FlashCallVerifyInput,
+  type MagicLinkAdapter,
+  type MagicLinkTokenPayload,
   type MicroUxAdapter,
   type MicroUxVerifyInput,
   type SmartCaptchaAdapter,

@@ -2,12 +2,13 @@ import { z } from 'zod';
 import {
   InboundSourceSchema,
   StepUpConfigProviderSchema,
+  VerifiedAgentInfoSchema,
   ZeroPiiHashesSchema,
 } from './signals.js';
 
 // ---------------------------------------------------------------------------
 // Flow Builder Node Catalog (Spec 04 §2 & §3)
-// All 25 canonical node types from 04-flow-builder-dsl.md
+// All 27 canonical node types (incl. Layer 0 verified-agent & OOB magic-link confirmation nodes)
 // ---------------------------------------------------------------------------
 
 export const TRIGGER_NODE_TYPES = [
@@ -27,6 +28,7 @@ export const CONDITION_NODE_TYPES = [
   'reason_code_match',
   'velocity_gate',
   'payload_integrity_check',
+  'verified_agent_branch',
 ] as const;
 
 export const STEPUP_NODE_TYPES = [
@@ -35,6 +37,7 @@ export const STEPUP_NODE_TYPES = [
   'challenge_micro_ux',
   'challenge_flashcall_sms',
   'challenge_telegram_deeplink',
+  'challenge_magic_link',
 ] as const;
 
 export const ACTION_NODE_TYPES = [
@@ -160,9 +163,21 @@ export const GlobalThreatCheckConfigSchema = z.object({
 });
 
 export const VelocityGateConfigSchema = z.object({
-  dimension: z.enum(['device_id', 'cluster_id', 'phone_hash', 'email_hash', 'ip_subnet']),
+  dimension: z.enum([
+    'device_id',
+    'cluster_id',
+    'phone_hash',
+    'email_hash',
+    'ip_subnet',
+    'verified_agent',
+    'agent_assisted_session',
+  ]),
   limit: z.number().int().min(1),
   windowSec: z.number().int().min(1),
+});
+
+export const VerifiedAgentBranchConfigSchema = z.object({
+  enforceStrictRateLimit: z.boolean().optional(),
 });
 
 export const PayloadIntegrityCheckConfigSchema = z.object({
@@ -197,6 +212,76 @@ export const ChallengeTelegramDeeplinkConfigSchema = z.object({
   provider: z.literal('telegram_bot').default('telegram_bot'),
   botUsername: z.string().optional(),
   ttlSec: z.number().int().min(60).max(900).default(600),
+});
+
+const CONFIRM_URL_CTRL_OR_WS_RE = /[\s\u0000-\u001f\u007f]/;
+const IPV4_HOST_RE = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/;
+
+function isPrivateOrLoopbackHost(hostname: string): boolean {
+  const lower = hostname.toLowerCase();
+  if (lower === 'localhost' || lower.endsWith('.localhost')) {
+    return true;
+  }
+  // IPv6 literals arrive bracketed from URL.hostname
+  if (lower.startsWith('[') && lower.endsWith(']')) {
+    const v6 = lower.slice(1, -1);
+    if (
+      v6 === '::1' ||
+      v6 === '::' ||
+      v6.startsWith('fc') ||
+      v6.startsWith('fd') ||
+      v6.startsWith('fe80:') ||
+      v6.startsWith('::ffff:127.') ||
+      v6.startsWith('::ffff:10.') ||
+      v6.startsWith('::ffff:192.168.') ||
+      v6.startsWith('::ffff:0.')
+    ) {
+      return true;
+    }
+    return false;
+  }
+  const m = IPV4_HOST_RE.exec(lower);
+  if (m) {
+    const a = Number(m[1]);
+    const b = Number(m[2]);
+    if (a === 0 || a === 10 || a === 127) return true;
+    if (a === 100 && b >= 64 && b <= 127) return true;
+    if (a === 169 && b === 254) return true;
+    if (a === 172 && b >= 16 && b <= 31) return true;
+    if (a === 192 && b === 168) return true;
+  }
+  return false;
+}
+
+/**
+ * Validates that an optional `challenge_magic_link.confirmUrlBase` is either empty
+ * or a strict `https:` URL with no userinfo, no control/whitespace chars, and no
+ * loopback/private/CGNAT host literal.
+ */
+function isSafeConfirmUrlBase(raw: string): boolean {
+  if (raw === '') return true;
+  if (CONFIRM_URL_CTRL_OR_WS_RE.test(raw)) return false;
+  let parsed: URL;
+  try {
+    parsed = new URL(raw);
+  } catch {
+    return false;
+  }
+  if (parsed.protocol !== 'https:') return false;
+  if (parsed.username !== '' || parsed.password !== '') return false;
+  if (!parsed.hostname || isPrivateOrLoopbackHost(parsed.hostname)) return false;
+  return true;
+}
+
+export const ChallengeMagicLinkConfigSchema = z.object({
+  provider: z.literal('magic_link').default('magic_link'),
+  ttlSec: z.number().int().min(60).max(900).default(600),
+  confirmUrlBase: z
+    .string()
+    .refine(isSafeConfirmUrlBase, {
+      message: 'confirmUrlBase must be a valid https:// URL without userinfo or loopback/private hosts',
+    })
+    .optional(),
 });
 
 export const AllowAndGatePixelConfigSchema = z.object({
@@ -246,11 +331,13 @@ export const FLOW_NODE_CONFIG_SCHEMAS: Readonly<Record<FlowNodeType, z.ZodTypeAn
   reason_code_match: ReasonCodeMatchConfigSchema,
   velocity_gate: VelocityGateConfigSchema,
   payload_integrity_check: PayloadIntegrityCheckConfigSchema,
+  verified_agent_branch: VerifiedAgentBranchConfigSchema,
   challenge_pow: ChallengePowConfigSchema,
   challenge_smartcaptcha: ChallengeSmartCaptchaConfigSchema,
   challenge_micro_ux: ChallengeMicroUxConfigSchema,
   challenge_flashcall_sms: ChallengeFlashcallSmsConfigSchema,
   challenge_telegram_deeplink: ChallengeTelegramDeeplinkConfigSchema,
+  challenge_magic_link: ChallengeMagicLinkConfigSchema,
   allow_and_gate_pixel: AllowAndGatePixelConfigSchema,
   shadowban: ShadowbanConfigSchema,
   quarantine_crm: QuarantineCrmConfigSchema,
@@ -276,5 +363,7 @@ export const PendingStepUpStateSchema = z.object({
   expiresAt: z.string(),
   executedNodeIds: z.array(z.string()),
   payloadHashes: ZeroPiiHashesSchema,
+  agentAssisted: z.boolean().optional(),
+  verifiedAgent: VerifiedAgentInfoSchema.optional(),
 });
 export type PendingStepUpState = z.infer<typeof PendingStepUpStateSchema>;

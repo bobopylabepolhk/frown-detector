@@ -1,7 +1,7 @@
 import type { FastifyBaseLogger, FastifyLoggerOptions, FastifyRequest } from 'fastify';
 
 // ---------------------------------------------------------------------------
-// Zero-PII Logging & Redaction (ADR-008 / 152-FZ)
+// Zero-PII Logging & Redaction (Strict Zero-PII Pass-Through / 152-FZ)
 //
 // Strictly guarantees request bodies, authorization headers, cookies,
 // X-FD-Transient-IP, phone numbers, emails, names, and raw form payloads

@@ -95,7 +95,75 @@ export const FROWN_HEADERS = {
   EVENT_CTX: 'x-fd-event-ctx',
   /** Standard HTTP User-Agent header. */
   USER_AGENT: 'user-agent',
+  /** RFC 9421 Web Bot Auth cryptographic signature header. */
+  SIGNATURE: 'signature',
+  /** RFC 9421 Web Bot Auth signature parameters/input header. */
+  SIGNATURE_INPUT: 'signature-input',
+  /** RFC 9421 Web Bot Auth agent directory identity header. */
+  SIGNATURE_AGENT: 'signature-agent',
+  /** Forwarded original request authority (`Host` / `:authority`) for RFC 9421 verification. */
+  ORIG_AUTHORITY: 'x-fd-orig-authority',
+  /** Forwarded original HTTP method for RFC 9421 verification. */
+  ORIG_METHOD: 'x-fd-orig-method',
+  /** Forwarded original request path for RFC 9421 verification. */
+  ORIG_PATH: 'x-fd-orig-path',
 } as const;
+
+/**
+ * Tri-modal Layer 0 verified bot/agent categories (search/GEO crawlers, ad verifiers, and user-action agents).
+ */
+export const VERIFIED_AGENT_CATEGORIES = {
+  /** Traditional search engine indexer (e.g., YandexBot, Googlebot). */
+  SEARCH_CRAWLER: 'search_crawler',
+  /** AI / GEO citation and retrieval crawler (e.g., GPTBot, PerplexityBot, YandexAI). */
+  GEO_CRAWLER: 'geo_crawler',
+  /** On-demand user-initiated URL fetcher (e.g., ChatGPT-User, Claude-User). */
+  USER_FETCHER: 'user_fetcher',
+  /** Autonomous or delegated agent acting on a real user's behalf (WebMCP / MCP / browser agent). */
+  USER_ACTION_AGENT: 'user_action_agent',
+  /** Ad-network landing-page moderation / quality verifier (e.g., Yandex Direct verifier). */
+  AD_VERIFIER: 'ad_verifier',
+} as const;
+
+/**
+ * Verification method used to cryptographically or authoritatively confirm Layer 0 agent identity.
+ */
+export const VERIFIED_AGENT_METHODS = {
+  /** RFC 9421 HTTP Message Signatures (Ed25519 Web Bot Auth). */
+  WEB_BOT_AUTH: 'web_bot_auth',
+  /** Forward-Confirmed Reverse DNS verification at RU Go TLS Ingress. */
+  FCRDNS: 'fcrdns',
+  /** Official published provider CIDR IP feed match at RU Go TLS Ingress. */
+  CIDR_FEED: 'cidr_feed',
+} as const;
+
+/**
+ * Request origination channel for human vs. agent-assisted submissions (Browser, WebMCP, MCP).
+ */
+export const AGENT_CHANNELS = {
+  /** Standard interactive browser session. */
+  BROWSER: 'browser',
+  /** Browser-native WebMCP tool invocation. */
+  WEBMCP: 'webmcp',
+  /** Server-side Streamable HTTP Model Context Protocol (MCP) invocation. */
+  MCP: 'mcp',
+} as const;
+
+/**
+ * Audit markers recorded in Flow Engine directives or telemetry for verified-agent & crawler safety guards.
+ */
+export const FLOW_AUDIT_MARKERS = {
+  /** Emitted when `mask_or_swap_dom` is hard no-oped for `search_crawler` | `geo_crawler` | `ad_verifier`. */
+  CRAWLER_DOM_MASK_SUPPRESSED: 'crawler_dom_mask_suppressed',
+} as const;
+
+/**
+ * Maximum capped additive risk score applied **per signal** when `DEC_HONEYPOT_FILLED` or
+ * `DEC_HIDDEN_LINK_TRAP` fires for a cryptographically verified `user_action_agent`
+ * (hard floor suppressed; forensics preserved). Triggering both yields `2 * 25 = 50`
+ * (gray-zone step-up band, strictly below the 85/90 hard floors).
+ */
+export const DEFAULT_VERIFIED_AGENT_HONEYPOT_CAP = 25 as const;
 
 /**
  * Key signal and reason-code identifiers referenced directly by API routes and guards.
@@ -132,6 +200,8 @@ export const STEPUP_PROVIDERS = {
   MICRO_UX: 'micro_ux',
   FLASHCALL_SMS: 'flashcall_sms',
   TELEGRAM_DEEPLINK: 'telegram_deeplink',
+  /** Out-of-band human confirmation magic-link for agent-assisted sessions. */
+  MAGIC_LINK: 'magic_link',
 } as const;
 
 /**
@@ -143,6 +213,8 @@ export const STEPUP_CONFIG_PROVIDERS = {
   FLASHCALL_UCALLER: 'flashcall_ucaller',
   SMS_RU: 'sms_ru',
   TELEGRAM_BOT: 'telegram_bot',
+  /** Out-of-band human confirmation magic-link configuration for agent-assisted sessions. */
+  MAGIC_LINK: 'magic_link',
 } as const;
 
 /**
@@ -155,6 +227,8 @@ export const STEPUP_NODE_TYPE_MAP = {
   MICRO_UX: 'challenge_micro_ux',
   POW: 'challenge_pow',
   TELEGRAM_DEEPLINK: 'challenge_telegram_deeplink',
+  /** Out-of-band human confirmation magic-link challenge node for agent-assisted sessions. */
+  MAGIC_LINK: 'challenge_magic_link',
 } as const;
 
 /**
@@ -178,6 +252,12 @@ export const API_ERROR_CODES = {
   INVALID_WEBHOOK_SECRET: 'INVALID_WEBHOOK_SECRET',
   /** HTTP 404 — Referenced project ID does not exist. */
   PROJECT_NOT_FOUND: 'PROJECT_NOT_FOUND',
+  /** HTTP 400/409 — Magic-link OOB confirmation token was missing, expired, invalid, or already consumed. */
+  INVALID_MAGIC_LINK_TOKEN: 'INVALID_MAGIC_LINK_TOKEN',
+  /** HTTP 429 — Verified agent or agent-assisted session exceeded its stricter velocity limit. */
+  AGENT_RATE_LIMITED: 'AGENT_RATE_LIMITED',
+  /** HTTP 401 — RFC 9421 Web Bot Auth signature header verification failed. */
+  INVALID_WEB_BOT_AUTH: 'INVALID_WEB_BOT_AUTH',
 } as const;
 
 /**
@@ -190,4 +270,8 @@ export const API_REASON_DESCRIPTIONS = {
   BINDING_MISMATCH: 'binding_mismatch',
   /** Pending step-up challenge resumed cleanly. */
   RESUMED: 'resumed',
+  /** RFC 9421 Web Bot Auth signature verification did not pass. */
+  WEB_BOT_AUTH_INVALID: 'web_bot_auth_invalid',
+  /** Magic-link confirmation token was missing, expired, or already consumed. */
+  MAGIC_LINK_EXPIRED_OR_CONSUMED: 'magic_link_expired_or_consumed',
 } as const;

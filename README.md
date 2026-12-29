@@ -1,27 +1,27 @@
-# Frown Detector
+# FrownDetector
 
-> Self-hosted, 152-FZ compliant, RKN/TSPU-resilient, multi-tenant ad-fraud prevention and CPA scenario gatekeeper for Russian lead-generation, web development, and performance marketing agencies.
+> Self-hosted, 152-FZ compliant, multi-tenant ad-fraud prevention & antibot for lead-generation, web dev and performance marketing.
 
-Frown Detector protects CPA budgets and client CRMs from automated botnets, PF-warming farms (*«нагул профилей»*), antidetect browsers, micro-task exchanges (*«буксы»*), and leaked-phone lead spam (*«слитые базы»*) — **without** placing an inline reverse proxy in front of client websites and **without** persisting raw visitor PII.
+Frown Detector protects CPA budgets and client CRMs from automated botnets, PF-warming farms & antidetect browsers **without** placing an inline reverse proxy in front of client websites and **without** persisting raw visitor PII.
 
 ---
 
-## Key Capabilities
+## Key features
 
-- **No Inline Reverse Proxy on Client Domains:** Client sites stay on their own hosting (Next.js, Node, PHP, 1C-Bitrix, WordPress, Tilda, Marquiz) with zero client-domain SPOF or SEO risk.
-- **Passive RU Transport Forensics (`services/tls-ingress`):** A thin Go TLS/HTTP2 collector ingress (`api.<platform>.ru` or first-party client CNAME `fd.<client>.ru`) passively extracts **JA4 TLS**, **Akamai HTTP/2 / JA4H**, **TCP TTL / `TCP_INFO`**, and **TCP-vs-TLS RTT proxy-relay deltas** — with TLS 1.3 **ECH disabled** for RKN/TSPU compatibility.
-- **5-Layer Explainable Detection Engine:** Combines network/transport forensics, cross-realm browser integrity (Dedicated `Blob` Worker + `OffscreenCanvas` + WASM + CDP traps + iframe prototype checks), behavioral biometrics & honeypot/hidden-link deception, adaptive Web Worker SHA-256 Proof-of-Work, and sliding-window velocity / opt-in anonymized Global Threat Graph signals. Outputs `riskScore` (`0–100`), `confidence` (`0–1`), `reasonCodes[]`, and explicit `coverageGaps[]`.
+- **No Inline Reverse Proxy on Client Domains:** Client sites stay on their own hosting (Next.js, Node, PHP, 1C-Bitrix, WordPress, Tilda, Marquiz) with zero client-domain SPOF or SEO/GEO risk.
+ and **TCP-vs-TLS RTT proxy-relay deltas** — with TLS 1.3 **ECH disabled** for RKN/TSPU compatibility.
+- **5-Layer Detection Engine:** Combines network/transport forensics, cross-realm browser integrity (Dedicated `Blob` Worker + `OffscreenCanvas` + WASM + CDP traps + iframe prototype checks), behavioral biometrics & honeypot/hidden-link deception, adaptive Web Worker SHA-256 Proof-of-Work, and sliding-window velocity / opt-in anonymized Global Threat Graph signals. Outputs `riskScore` (`0–100`), `confidence` (`0–1`), `reasonCodes[]`, and explicit `coverageGaps[]`.
 - **Dual-Tier Zero-PII Identity:** Every decision returns a self-healing `deviceId` (`fd_did_*`), a cookieless noise-resilient 64-bit SimHash `clusterId` (`fd_cls_*`), and a unique `decisionId` (`fd_dec_*`). Questionable leads are quarantined inside the **client's own CRM** tagged with these IDs, enabling closed-loop `Mark Human` / `Confirm Fraud` overrides in the Admin Panel.
-- **Visual DAG Flow Builder & Agency Blueprints:** React Flow (`@xyflow/react`) visual editor compiles to a deterministic, versioned JSON Policy Graph DSL with **Draft → Shadow-Mode Dry-Run → Published** lifecycle, 1-click rollback, and 4 ready-to-clone CPA Blueprints (Tilda/Marquiz Shield, High-Ticket B2B Next.js, Messenger CTA Guard, Anti-«Буксы»/«Слитые базы» Quiz Shield).
+- **Visual DAG Flow Builder & Agency Blueprints:** Visual editor based on react-flow compiles to a versioned JSON Policy Graph DSL with **Draft → Shadow-Mode Dry-Run → Published** lifecycle, 1-click rollback, and 4 ready-to-clone CPA Blueprints.
 - **Tiered Escalation & Pixel Gatekeeping:**
-  - **Shadowban / Tarpit:** Returns a zero-oracle fake `200 OK` (*"Спасибо!"*), suppresses paid ad pixels (`ym(..., 'reachGoal', ...)`, VK Pixel), and keeps the CRM clean.
-  - **Pluggable Step-Up Challenges:** Lazy-loaded **Yandex SmartCaptcha**, **Interactive Micro-UX**, **RU FlashCall / SMS OTP** (Zvonok, Ucaller, SMS.ru), and **Telegram Bot Deep-Link** (`/start fd_<pendingToken>`) with Redis-backed async resume.
+  - **Shadowban / Tarpit:** Returns a zero-oracle fake `200 OK`, suppresses paid ad pixels (`ym(..., 'reachGoal', ...)`, VK Pixel), and keeps the CRM clean.
+  - **Pluggable Step-Up Challenges:** Lazy-loaded **Yandex SmartCaptcha**, **Interactive Micro-UX**, **RU FlashCall / SMS OTP**, and **Telegram Bot Deep-Link** (`/start fd_<pendingToken>`) with Redis-backed async resume.
   - **Conditional Pixel Gating:** Conversion goals fire **only** when the server issues a signed `passToken` with `allowPixel: true`.
-- **Strict 152-FZ Zero-PII & RKN/TSPU Resilience:** Hosted strictly in Russia (Selectel / Yandex Cloud / Timeweb Cloud), zero foreign CDN/cloud dependencies on the visitor hot-path, zero raw PII persisted in PostgreSQL/Redis/ClickHouse/logs, and `fd.min.js` strictly **`<= 14 KB` gzipped** (safely below the 16 KB TSPU throttling cliff).
+- **Strict 152-FZ Compliance:** Zero raw PII persisted in PostgreSQL/Redis/ClickHouse/logs.).
 
 ---
 
-## System Architecture
+## Architecture
 
 ```mermaid
 flowchart TB
@@ -59,7 +59,7 @@ flowchart TB
 
 ---
 
-## Tech Stack
+## Tech stack
 
 | Layer | Technology |
 | --- | --- |
@@ -74,7 +74,7 @@ flowchart TB
 
 ---
 
-## Repository Structure
+## Repo structure
 
 ```text
 frown-detector/
@@ -101,7 +101,7 @@ frown-detector/
 
 ---
 
-## Integration Modes
+## Integration modes
 
 ### 1. API Keys & Deterministic Test Mode
 
@@ -184,7 +184,7 @@ export async function POST(request: Request) {
 
 See [packages/sdk-client/README.md](packages/sdk-client/README.md) for full client SDK usage and interceptor APIs.
 
-### 3. Drop-In `<script>` (`fd.min.js`) & Webhook Relay (Tilda / Marquiz / Bitrix / WordPress)
+### 3. Drop-In `<script>` (`fd.min.js`) & Webhook
 
 ```html
 <script async src="https://fd.client-domain.ru/fd.min.js"
@@ -197,15 +197,15 @@ Point the form builder's native webhook to `https://fd.client-domain.ru/v1/inbou
 
 ---
 
-## Development & Verification
+## Development & verification
 
 ### Prerequisites
 
 - **Node.js** `>= 20.0.0` & **`npm`** (use `npm` workspaces)
-- **Go** `1.25` (for `services/tls-ingress`)
-- **Docker** & **Docker Compose** (for PostgreSQL, Valkey, ClickHouse, and full-stack runs)
+- **Go** `1.25`
+- **Docker** & **Docker Compose**
 
-### Install & Build
+### Install & build
 
 ```bash
 # Install workspace dependencies
@@ -222,7 +222,7 @@ npm run --workspace=@frown-detector/sdk-next build
 npm run --workspace=@frown-detector/dropin-script build   # builds fd.min.js + enforces <= 14,336 B gzipped
 ```
 
-### Typecheck & Tests
+### Typecheck & tests
 
 Run Vitest inside each target package directory so its local `vitest.config.ts` (`jsdom` vs `node`) is respected:
 
@@ -262,24 +262,10 @@ $env:GOOS='linux'; $env:GOARCH='amd64'; go build ./...; Remove-Item Env:GOOS, En
 Pop-Location
 ```
 
-### Self-Hosted Docker Stack
+### For self-hosting
 
 Set required secrets (`INTERNAL_EDGE_HMAC_KEY`, `FD_PASS_TOKEN_SECRET`, `FD_SESSION_TOKEN_SECRET`, `FD_GLOBAL_PEPPER`, `FD_DAILY_IP_SALT`, and database passwords) in `infra/docker/.env`, then start the stack:
 
 ```bash
 docker compose -f infra/docker/docker-compose.yml up -d --build
 ```
-
----
-
-## Locked Architectural Invariants
-
-| Invariant | Requirement |
-| --- | --- |
-| **Strict Zero-PII Pass-Through (152-FZ)** | Never persist raw names, phones, emails, form payloads, or raw IP addresses in PostgreSQL, Valkey/Redis, ClickHouse, or logs. Use transient in-memory HMAC hashing and return `fd_did_*`, `fd_cls_*`, and `fd_dec_*`. |
-| **No Inline Client-Domain Proxy** | Transport forensics run solely on Frown Detector's RU Go Collector Ingress (`services/tls-ingress`). |
-| **RKN / TSPU Resilience** | RF-only hosting, TLS 1.3 **without ECH**, and `packages/dropin-script/dist/fd.min.js` **`<= 14,336 B` gzipped**. |
-| **No `fetch` Monkey-Patching** | Browser SDKs never mutate `globalThis.fetch` / `window.fetch`; protected fetch uses `createFrownFetch` / `client.fetch` / `useFrownDetector().fetch`. |
-| **Browser Safety** | Browser packages (`sdk-client`, `dropin-script`) never import `node:*` or `/crypto`, and never use `innerHTML`, `outerHTML`, `insertAdjacentHTML`, `document.write`, or `eval`. |
-| **Live-Key Safety** | `fd_sec_live_*` keys strictly ignore `X-FD-Test-Verdict` / `X-FD-Test-Score` override headers. |
-| **Centralized Constants** | Domain literals and API error codes are defined as documented `as const` objects in `packages/shared-types/src/constants.ts` or service-local `constants.ts`. |

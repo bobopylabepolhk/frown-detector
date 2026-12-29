@@ -65,13 +65,14 @@ describe('Shadow-Mode Isolation (shadow.ts)', () => {
     expect(res.allowPixel).toBe(true);
   });
 
-  it('SHD-02: records exact would_challenge_* labels for all 5 step-up node types with zero side effects', () => {
+  it('SHD-02: records exact would_challenge_* labels for all 6 step-up node types with zero side effects', () => {
     const expected: Array<[FlowNodeType, string]> = [
       ['challenge_flashcall_sms', 'would_challenge_flashcall'],
       ['challenge_smartcaptcha', 'would_challenge_smartcaptcha'],
       ['challenge_telegram_deeplink', 'would_challenge_telegram'],
       ['challenge_pow', 'would_challenge_pow'],
       ['challenge_micro_ux', 'would_challenge_micro_ux'],
+      ['challenge_magic_link', 'would_challenge_magic_link'],
     ];
 
     for (const [nodeType, label] of expected) {
@@ -92,7 +93,9 @@ describe('Shadow-Mode Isolation (shadow.ts)', () => {
           { id: 'e1', source: 't', sourceHandle: 'next', target: 'c' },
           { id: 'e2', source: 'c', sourceHandle: 'pass', target: 'a' },
           { id: 'e3', source: 'c', sourceHandle: 'fail', target: 'q' },
-          ...(nodeType === 'challenge_flashcall_sms' || nodeType === 'challenge_telegram_deeplink'
+          ...(nodeType === 'challenge_flashcall_sms' ||
+          nodeType === 'challenge_telegram_deeplink' ||
+          nodeType === 'challenge_magic_link'
             ? [{ id: 'e4', source: 'c', sourceHandle: 'timeout', target: 'q' }]
             : []),
         ],

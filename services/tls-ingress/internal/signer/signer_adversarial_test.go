@@ -40,6 +40,7 @@ func TestStripClientEdgeHeaders_CanonicalAndCaseVariants(t *testing.T) {
 		"X-FD-TCP-TTL", "X-FD-TCP-RTT-US", "X-FD-TLS-RTT-US",
 		"X-FD-IP-HMAC", "X-FD-IP-SUBNET-HMAC",
 		"X-FD-ASN", "X-FD-ASN-TYPE", "X-FD-GEO-CC", "X-FD-GEO-REGION",
+		"X-FD-Verified-Agent", "X-FD-Verified-Agent-Category", "X-FD-Verified-Agent-Method",
 		"X-FD-Transient-IP",
 	}
 	for _, k := range forged {
@@ -70,9 +71,12 @@ func TestStripClientEdgeHeaders_NonCanonicalMapKeys(t *testing.T) {
 		"x-fd-edge-evil":    []string{"injected"},
 		"X-FD-JA4":          []string{"forged_ja4"},
 		"x-fd-ja4":          []string{"forged_ja4_lower"},
-		"X-FD-Transient-IP": []string{"1.2.3.4"},
-		"x-fd-asn":          []string{"1337"},
-		"X-Keep-Me":         []string{"ok"},
+		"X-FD-Transient-IP":            []string{"1.2.3.4"},
+		"x-fd-asn":                     []string{"1337"},
+		"x-fd-verified-agent":          []string{"Googlebot"},
+		"x-fd-verified-agent-category": []string{"search_crawler"},
+		"x-fd-verified-agent-method":   []string{"fcrdns"},
+		"X-Keep-Me":                    []string{"ok"},
 	}
 
 	StripClientEdgeHeaders(h)
@@ -213,11 +217,14 @@ func TestCrossLanguage_BuildCanonicalStringMatchesTypeScript(t *testing.T) {
 				HasTCPRTTUS: true,
 				TLSRTTUS:    189000,
 				HasTLSRTTUS: true,
-				ASN:         25159,
-				ASNType:     "mobile_cgnat",
-				GeoCC:       "RU",
-				GeoRegion:   "MOW",
-				Timestamp:   time.UnixMilli(1766789012345),
+				ASN:                   25159,
+				ASNType:               "mobile_cgnat",
+				GeoCC:                 "RU",
+				GeoRegion:             "MOW",
+				VerifiedAgent:         "YandexBot",
+				VerifiedAgentCategory: "search_crawler",
+				VerifiedAgentMethod:   "fcrdns",
+				Timestamp:             time.UnixMilli(1766789012345),
 			},
 		},
 		{
@@ -256,16 +263,19 @@ func TestCrossLanguage_BuildCanonicalStringMatchesTypeScript(t *testing.T) {
 
 			// Build TS EdgeIngressSigningInput mirroring the metadata values passed in.
 			tsInput := map[string]any{
-				"ts":           strconv.FormatInt(fx.meta.Timestamp.UnixMilli(), 10),
-				"ja4":          fx.meta.JA4,
-				"ja4h":         fx.meta.JA4H,
-				"h2":           fx.meta.H2,
-				"ja4t":         fx.meta.JA4T,
-				"ipHmac":       s.ComputeIPHMAC(fx.meta.ClientIP),
-				"ipSubnetHmac": s.ComputeSubnetHMAC(fx.meta.ClientIP),
-				"asnType":      fx.meta.ASNType,
-				"geoCc":        fx.meta.GeoCC,
-				"geoRegion":    fx.meta.GeoRegion,
+				"ts":                    strconv.FormatInt(fx.meta.Timestamp.UnixMilli(), 10),
+				"ja4":                   fx.meta.JA4,
+				"ja4h":                  fx.meta.JA4H,
+				"h2":                    fx.meta.H2,
+				"ja4t":                  fx.meta.JA4T,
+				"ipHmac":                s.ComputeIPHMAC(fx.meta.ClientIP),
+				"ipSubnetHmac":          s.ComputeSubnetHMAC(fx.meta.ClientIP),
+				"asnType":               fx.meta.ASNType,
+				"geoCc":                 fx.meta.GeoCC,
+				"geoRegion":             fx.meta.GeoRegion,
+				"verifiedAgent":         fx.meta.VerifiedAgent,
+				"verifiedAgentCategory": fx.meta.VerifiedAgentCategory,
+				"verifiedAgentMethod":   fx.meta.VerifiedAgentMethod,
 			}
 			if fx.meta.HasTCPTTL && fx.meta.TCPTTL > 0 {
 				tsInput["tcpTtl"] = fx.meta.TCPTTL

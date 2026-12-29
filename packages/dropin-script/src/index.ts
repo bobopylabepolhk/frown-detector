@@ -84,6 +84,16 @@ declare global {
   const mode: Mode = rawMode === 'tilda' || rawMode === 'marquiz' ? rawMode : 'generic';
   const metrikaId = Number(scriptEl.getAttribute('data-fd-gate-metrika') || '0') || 0;
   const stepUpUrl = scriptEl.getAttribute('data-fd-stepup-url') || `${endpoint}/fd-stepup.min.js`;
+  const hpDisabled = (scriptEl.getAttribute('data-fd-honeypot') || '').trim().toLowerCase() === 'false';
+  const webmcpOn = (scriptEl.getAttribute('data-fd-webmcp') || '').trim().toLowerCase() === 'true';
+
+  if (hpDisabled) {
+    try {
+      console.warn(
+        '[frown-detector] Honeypot disabled (data-fd-honeypot="false"): removes naive HTML-spam trap; pair with WebMCP/MCP or Flow Builder policies.'
+      );
+    } catch {}
+  }
 
   let deviceId: string | null = null;
   let clusterId: string | null = null;
@@ -848,13 +858,23 @@ self.postMessage(r);};`;
     upsertHidden(form, '_fd_cls', clusterId || '');
     if (yclid) upsertHidden(form, '_fd_yclid', yclid);
 
-    if (!form.getAttribute('data-fd-hp')) {
+    if (webmcpOn && !form.getAttribute('toolname')) {
+      form.setAttribute('toolname', form.getAttribute('data-fd-toolname') || form.id || 'submit_lead');
+      form.setAttribute(
+        'tooldescription',
+        form.getAttribute('data-fd-tooldescription') || 'Submit lead form'
+      );
+    }
+
+    if (!hpDisabled && !form.getAttribute('data-fd-hp')) {
       const hpName = randHpName();
       form.setAttribute('data-fd-hp', hpName);
       const wrap = doc.createElement('div');
       wrap.setAttribute('aria-hidden', 'true');
+      wrap.setAttribute('hidden', '');
+      wrap.setAttribute('inert', '');
       wrap.style.cssText =
-        'position:absolute;left:-9999px;width:1px;height:1px;overflow:hidden;opacity:0;pointer-events:none';
+        'display:none;position:absolute;left:-9999px;width:1px;height:1px;overflow:hidden;opacity:0;pointer-events:none';
       const hp = doc.createElement('input');
       hp.type = 'text';
       hp.name = hpName;

@@ -149,6 +149,13 @@ export function buildSignedEdgeHeaders(
   if (input.asnType !== undefined) headers['x-fd-asn-type'] = input.asnType;
   if (input.geoCc !== undefined) headers['x-fd-geo-cc'] = input.geoCc;
   if (input.geoRegion !== undefined) headers['x-fd-geo-region'] = input.geoRegion;
+  if (input.verifiedAgent !== undefined) headers['x-fd-verified-agent'] = input.verifiedAgent;
+  if (input.verifiedAgentCategory !== undefined) {
+    headers['x-fd-verified-agent-category'] = input.verifiedAgentCategory;
+  }
+  if (input.verifiedAgentMethod !== undefined) {
+    headers['x-fd-verified-agent-method'] = input.verifiedAgentMethod;
+  }
   return headers;
 }
 

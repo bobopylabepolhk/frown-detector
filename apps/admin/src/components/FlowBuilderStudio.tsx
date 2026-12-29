@@ -19,16 +19,15 @@ import {
   type NodeProps,
   type NodeTypes,
 } from '@xyflow/react';
+import { cloneBlueprintToFlow } from '@frown-detector/flow-engine/blueprints';
 import {
-  FLOW_BLUEPRINTS,
-  cloneBlueprintToFlow,
-  type FlowBlueprintDefinition,
-} from '@frown-detector/flow-engine/blueprints';
-import type {
-  FlowEdge,
-  FlowGraphDocument,
-  FlowNode,
-  FlowNodeType,
+  ChallengeMagicLinkConfigSchema,
+  STEPUP_CONFIG_PROVIDERS,
+  STEPUP_NODE_TYPE_MAP,
+  type FlowEdge,
+  type FlowGraphDocument,
+  type FlowNode,
+  type FlowNodeType,
 } from '@frown-detector/shared-types';
 import {
   AlertTriangle,
@@ -49,14 +48,17 @@ import { useAdmin } from './AdminContext';
 import { ErrorBoundary } from './ErrorBoundary';
 import type { FlowVersionSummary } from '@/lib/api-client';
 import {
+  ADMIN_FLOW_BLUEPRINTS,
   CATEGORY_META,
   FLOW_NODE_CATALOG,
   PALETTE_GROUPS,
+  VELOCITY_GATE_DIMENSIONS,
   findPrototypePollutionKey,
   getOutgoingHandlesForNode,
   isTriggerNodeType,
   safeParseFlowJson,
   validateFlowBrowserSafe,
+  type AdminFlowBlueprintDefinition,
   type ClientFlowValidationResult,
 } from '@/lib/flow-catalog';
 import {
@@ -184,7 +186,7 @@ function toCanvasEdges(graph: FlowGraphDocument): Edge[] {
 }
 
 function createDefaultGraph(): FlowGraphDocument {
-  return cloneBlueprintToFlow(FLOW_BLUEPRINTS[0], {
+  return cloneBlueprintToFlow(ADMIN_FLOW_BLUEPRINTS[0].graph, {
     flowId: 'flow_new_draft',
     name: 'New Draft Policy Graph',
     version: 1,
@@ -220,6 +222,8 @@ export function FlowBuilderStudio() {
   const [showJsonModal, setShowJsonModal] = useState(false);
   const [rawJsonInput, setRawJsonInput] = useState('');
   const [jsonImportError, setJsonImportError] = useState<string | null>(null);
+  const [confirmUrlDraft, setConfirmUrlDraft] = useState('');
+  const [confirmUrlError, setConfirmUrlError] = useState<string | null>(null);
   const flowLoadSeqRef = useRef(0);
   const lastConfigNodeIdRef = useRef<string | null>(null);
 
@@ -321,6 +325,12 @@ export function FlowBuilderStudio() {
       lastConfigNodeIdRef.current = selectedNode.id;
       setConfigDraft(JSON.stringify(selectedNode.config ?? {}, null, 2));
       setConfigError(null);
+      setConfirmUrlDraft(
+        typeof selectedNode.config?.confirmUrlBase === 'string'
+          ? selectedNode.config.confirmUrlBase
+          : ''
+      );
+      setConfirmUrlError(null);
     }
   }, [selectedNode]);
 
@@ -454,6 +464,11 @@ export function FlowBuilderStudio() {
           n.id === selectedNodeId ? { ...n, config: parsed as Record<string, unknown> } : n
         ),
       }));
+      const nextUrl = (parsed as Record<string, unknown>).confirmUrlBase;
+      if (typeof nextUrl === 'string') {
+        setConfirmUrlDraft(nextUrl);
+        setConfirmUrlError(null);
+      }
       setConfigError(null);
       setStatusNotice(`Updated config for ${selectedNodeId}.`);
     } catch (err) {
@@ -461,9 +476,27 @@ export function FlowBuilderStudio() {
     }
   };
 
-  const handleCloneBlueprint = (bp: FlowBlueprintDefinition) => {
+  const updateSelectedNodeConfig = (patch: Record<string, unknown>) => {
+    if (!allowEdit || !selectedNodeId) return;
+    setGraph((prev) => {
+      let nextDraft: string | null = null;
+      const nextNodes = prev.nodes.map((n) => {
+        if (n.id !== selectedNodeId) return n;
+        const merged = { ...(n.config ?? {}), ...patch };
+        nextDraft = JSON.stringify(merged, null, 2);
+        return { ...n, config: merged };
+      });
+      if (nextDraft !== null) {
+        setConfigDraft(nextDraft);
+        setConfigError(null);
+      }
+      return { ...prev, nodes: nextNodes };
+    });
+  };
+
+  const handleCloneBlueprint = (bp: AdminFlowBlueprintDefinition) => {
     if (!allowCloneBlueprint) return;
-    const cloned = cloneBlueprintToFlow(bp, {
+    const cloned = cloneBlueprintToFlow(bp.graph, {
       flowId: `flow_${activeTenant?.slug ?? 'client'}_${bp.id.replace(/-/g, '_')}`,
       name: `${activeTenant?.name ?? 'Client'} — ${bp.name}`,
       version: (versions[0]?.version ?? 0) + 1,
@@ -591,7 +624,7 @@ export function FlowBuilderStudio() {
         <div>
           <h1 className="fd-page__title">Visual Flow Builder Studio</h1>
           <p className="fd-page__subtitle">
-            {activeTenant?.name ?? 'Tenant'} · 25-node Policy Graph DAG ·{' '}
+            {activeTenant?.name ?? 'Tenant'} · 27-node Policy Graph DAG ·{' '}
             {allowPublish
               ? 'Draft / Shadow / Publish enabled'
               : allowSaveDraftOrShadow
@@ -764,9 +797,9 @@ export function FlowBuilderStudio() {
         <div className="fd-card fd-loading-state">Loading Policy Graph studio…</div>
       ) : (
         <div className="fd-studio">
-          {/* 25-Node Categorized Palette */}
-          <aside className="fd-card fd-palette" aria-label="25-node palette">
-            <h2 className="fd-panel-title">Node Palette (25)</h2>
+          {/* 27-Node Categorized Palette */}
+          <aside className="fd-card fd-palette" aria-label="27-node palette">
+            <h2 className="fd-panel-title">Node Palette (27)</h2>
             <input
               type="search"
               className="fd-input fd-mb-sm"
@@ -898,6 +931,153 @@ export function FlowBuilderStudio() {
                   </button>
                 )}
 
+                {selectedNode.type === 'verified_agent_branch' && (
+                  <label className="fd-checkbox-inline" data-testid="inspector-verified-agent-strict">
+                    <input
+                      type="checkbox"
+                      disabled={!allowEdit}
+                      checked={Boolean(selectedNode.config?.enforceStrictRateLimit)}
+                      onChange={(e) =>
+                        updateSelectedNodeConfig({ enforceStrictRateLimit: e.target.checked })
+                      }
+                    />
+                    <span>enforceStrictRateLimit</span>
+                  </label>
+                )}
+
+                {selectedNode.type === STEPUP_NODE_TYPE_MAP.MAGIC_LINK && (
+                  <div className="fd-stack-sm" data-testid="inspector-magic-link-fields">
+                    <label className="fd-control-group">
+                      <span className="fd-control-label">TTL (seconds, 60–900)</span>
+                      <input
+                        type="number"
+                        className="fd-input"
+                        min={60}
+                        max={900}
+                        disabled={!allowEdit}
+                        value={
+                          typeof selectedNode.config?.ttlSec === 'number' &&
+                          Number.isFinite(selectedNode.config.ttlSec)
+                            ? selectedNode.config.ttlSec
+                            : 600
+                        }
+                        onChange={(e) => {
+                          const parsed = Number(e.target.value);
+                          if (Number.isFinite(parsed)) {
+                            const clamped = Math.min(900, Math.max(60, Math.round(parsed)));
+                            updateSelectedNodeConfig({
+                              provider: STEPUP_CONFIG_PROVIDERS.MAGIC_LINK,
+                              ttlSec: clamped,
+                            });
+                          }
+                        }}
+                      />
+                    </label>
+                    <label className="fd-control-group">
+                      <span className="fd-control-label">Confirm URL Base (OOB Magic-Link)</span>
+                      <input
+                        type="url"
+                        className="fd-input fd-mono"
+                        placeholder="https://client.ru/confirm"
+                        disabled={!allowEdit}
+                        value={confirmUrlDraft}
+                        onChange={(e) => {
+                          const nextVal = e.target.value;
+                          setConfirmUrlDraft(nextVal);
+                          const check =
+                            ChallengeMagicLinkConfigSchema.shape.confirmUrlBase.safeParse(nextVal);
+                          if (!check.success) {
+                            setConfirmUrlError(
+                              'Must be empty or a valid https:// URL without userinfo or private/loopback hosts.'
+                            );
+                            return;
+                          }
+                          setConfirmUrlError(null);
+                          updateSelectedNodeConfig({
+                            provider: STEPUP_CONFIG_PROVIDERS.MAGIC_LINK,
+                            confirmUrlBase: nextVal,
+                          });
+                        }}
+                      />
+                      {confirmUrlError && (
+                        <span role="alert" className="fd-text-danger fd-text-sm">
+                          {confirmUrlError}
+                        </span>
+                      )}
+                    </label>
+                  </div>
+                )}
+
+                {selectedNode.type === 'velocity_gate' && (
+                  <div className="fd-stack-sm" data-testid="inspector-velocity-gate-fields">
+                    <label className="fd-control-group">
+                      <span className="fd-control-label">Velocity Dimension</span>
+                      <select
+                        className="fd-select"
+                        disabled={!allowEdit}
+                        value={
+                          typeof selectedNode.config?.dimension === 'string'
+                            ? selectedNode.config.dimension
+                            : 'phone_hash'
+                        }
+                        onChange={(e) =>
+                          updateSelectedNodeConfig({ dimension: e.target.value })
+                        }
+                      >
+                        {VELOCITY_GATE_DIMENSIONS.map((dim) => (
+                          <option key={dim} value={dim}>
+                            {dim}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                    <div className="fd-grid-2">
+                      <label className="fd-control-group">
+                        <span className="fd-control-label">Limit</span>
+                        <input
+                          type="number"
+                          className="fd-input"
+                          min={1}
+                          disabled={!allowEdit}
+                          value={
+                            typeof selectedNode.config?.limit === 'number' &&
+                            Number.isFinite(selectedNode.config.limit)
+                              ? selectedNode.config.limit
+                              : 2
+                          }
+                          onChange={(e) => {
+                            const parsed = Number(e.target.value);
+                            if (Number.isFinite(parsed) && parsed >= 1) {
+                              updateSelectedNodeConfig({ limit: Math.round(parsed) });
+                            }
+                          }}
+                        />
+                      </label>
+                      <label className="fd-control-group">
+                        <span className="fd-control-label">Window (s)</span>
+                        <input
+                          type="number"
+                          className="fd-input"
+                          min={1}
+                          disabled={!allowEdit}
+                          value={
+                            typeof selectedNode.config?.windowSec === 'number' &&
+                            Number.isFinite(selectedNode.config.windowSec)
+                              ? selectedNode.config.windowSec
+                              : 86400
+                          }
+                          onChange={(e) => {
+                            const parsed = Number(e.target.value);
+                            if (Number.isFinite(parsed) && parsed >= 1) {
+                              updateSelectedNodeConfig({ windowSec: Math.round(parsed) });
+                            }
+                          }}
+                        />
+                      </label>
+                    </div>
+                  </div>
+                )}
+
                 <label className="fd-control-group">
                   <span className="fd-control-label">Config JSON (Zod-validated)</span>
                   <textarea
@@ -940,7 +1120,7 @@ export function FlowBuilderStudio() {
         <div className="fd-modal-backdrop" role="dialog" aria-modal="true" aria-label="Flow Blueprint Gallery">
           <div className="fd-modal">
             <div className="fd-modal__header">
-              <h2>Agency CPA Blueprints ({FLOW_BLUEPRINTS.length})</h2>
+              <h2>Agency CPA Blueprints ({ADMIN_FLOW_BLUEPRINTS.length})</h2>
               <button
                 type="button"
                 className="fd-icon-btn"
@@ -955,7 +1135,7 @@ export function FlowBuilderStudio() {
               never mutates the source blueprint.
             </p>
             <div className="fd-grid-2">
-              {FLOW_BLUEPRINTS.map((bp) => (
+              {ADMIN_FLOW_BLUEPRINTS.map((bp) => (
                 <article key={bp.id} className="fd-subcard">
                   <div className="fd-subcard__top">
                     <strong>{bp.name}</strong>

@@ -38,16 +38,22 @@ export function normalizeEmail(raw: string): string | null {
   return trimmed;
 }
 
+const CANONICAL_LINE_BREAK_RE = /[\r\n\u0085\u2028\u2029]+/g;
+const CANONICAL_EDGE_TRIM_RE = /^[\s\u0085\u2028\u2029\ufeff]+|[\s\u0085\u2028\u2029\ufeff]+$/g;
+
 /**
  * Shared canonical signing string for Go `services/tls-ingress` <-> Core API.
  * Matches byte-for-byte with svc-ingress:
  * - Lowercase sorted `key:value` lines joined by `\n` (no trailing `\n`).
- * - Values trimmed of leading/trailing whitespace and stripped of CR/LF.
+ * - Values stripped of CR/LF/NEL/LS/PS (`\r`, `\n`, `\u0085`, `\u2028`, `\u2029`)
+ *   and trimmed of leading/trailing Unicode whitespace + U+FEFF (BOM).
  * - Strictly excludes `x-fd-transient-ip` and `x-fd-edge-sig`.
  */
 export function buildCanonicalEdgeSigningString(input: EdgeIngressSigningInput): string {
   const s = (v: string | number | undefined): string =>
-    v === undefined || v === null ? '' : String(v).replace(/[\r\n]+/g, '').trim();
+    v === undefined || v === null
+      ? ''
+      : String(v).replace(CANONICAL_LINE_BREAK_RE, '').replace(CANONICAL_EDGE_TRIM_RE, '');
   return [
     `x-fd-asn:${s(input.asn)}`,
     `x-fd-asn-type:${s(input.asnType)}`,
@@ -63,6 +69,9 @@ export function buildCanonicalEdgeSigningString(input: EdgeIngressSigningInput):
     `x-fd-tcp-rtt-us:${s(input.tcpRttUs)}`,
     `x-fd-tcp-ttl:${s(input.tcpTtl)}`,
     `x-fd-tls-rtt-us:${s(input.tlsRttUs)}`,
+    `x-fd-verified-agent:${s(input.verifiedAgent)}`,
+    `x-fd-verified-agent-category:${s(input.verifiedAgentCategory)}`,
+    `x-fd-verified-agent-method:${s(input.verifiedAgentMethod)}`,
   ].join('\n');
 }
 

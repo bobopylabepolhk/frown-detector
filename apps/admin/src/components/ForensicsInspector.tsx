@@ -3,6 +3,7 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   AlertTriangle,
+  Bot,
   CheckCircle2,
   EyeOff,
   Lock,
@@ -13,11 +14,24 @@ import {
   ThumbsDown,
   ThumbsUp,
 } from 'lucide-react';
-import type { DecisionRecord, HumanLabel } from '@frown-detector/shared-types';
+import type { DecisionRecord, HumanLabel, VerifiedAgentInfo } from '@frown-detector/shared-types';
 import { useAdmin } from './AdminContext';
 import { ErrorBoundary } from './ErrorBoundary';
 import type { ForensicsDetail } from '@/lib/api-client';
 import { canInspectForensics, canLabelDecisions } from '@/lib/rbac';
+
+type DecisionWithAgent = DecisionRecord & {
+  verifiedAgent?: Partial<VerifiedAgentInfo> | null;
+  agentAssisted?: boolean;
+};
+
+function isVerifiedAgentObject(value: unknown): value is Partial<VerifiedAgentInfo> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function readSafeAgentField(value: unknown, fallback = 'unknown'): string {
+  return typeof value === 'string' && value.trim().length > 0 ? value : fallback;
+}
 
 const COVERAGE_GAP_LABELS = new Map<string, string>([
   ['worker_unavailable', 'Dedicated Worker unavailable — cross-realm diff skipped (−0.15 confidence)'],
@@ -202,6 +216,11 @@ export function ForensicsInspector() {
     ? detail.decision.executedNodeIds
     : [];
   const safeSignals = Array.isArray(detail?.signals) ? detail.signals : [];
+  const decisionWithAgent = detail?.decision as DecisionWithAgent | undefined;
+  const verifiedAgent = isVerifiedAgentObject(decisionWithAgent?.verifiedAgent)
+    ? decisionWithAgent.verifiedAgent
+    : null;
+  const agentAssisted = decisionWithAgent?.agentAssisted === true;
 
   return (
     <div className="fd-page">
@@ -290,6 +309,23 @@ export function ForensicsInspector() {
                   <span className="fd-muted fd-text-sm fd-truncate">
                     {item.deviceId} · {item.geoRegion || item.geoCc} · {item.utmMedium || 'direct'}
                   </span>
+                  {(() => {
+                    const rowAgent = item as DecisionWithAgent;
+                    const hasVerified = isVerifiedAgentObject(rowAgent.verifiedAgent);
+                    if (!hasVerified && rowAgent.agentAssisted !== true) return null;
+                    return (
+                      <div className="fd-pill-row">
+                        {hasVerified && (
+                          <span className="fd-badge fd-badge--info">
+                            {readSafeAgentField(rowAgent.verifiedAgent?.name)}
+                          </span>
+                        )}
+                        {rowAgent.agentAssisted === true && (
+                          <span className="fd-badge fd-badge--warning">Agent-Assisted</span>
+                        )}
+                      </div>
+                    );
+                  })()}
                 </button>
               ))}
             </div>
@@ -322,6 +358,29 @@ export function ForensicsInspector() {
                       <span className="fd-badge fd-badge--neutral">
                         Pixel: {detail.decision.allowPixel ? 'ALLOWED' : 'BLOCKED'}
                       </span>
+                      {verifiedAgent && (
+                        <span
+                          className={`fd-badge ${
+                            verifiedAgent.verified === true ? 'fd-badge--info' : 'fd-badge--neutral'
+                          }`}
+                          data-testid="verified-agent-badge"
+                        >
+                          <Bot size={12} />
+                          {`${verifiedAgent.verified === true ? 'Verified Agent' : 'Unverified Agent'}: ${readSafeAgentField(
+                            verifiedAgent.name
+                          )} · ${readSafeAgentField(verifiedAgent.category)} · ${readSafeAgentField(
+                            verifiedAgent.method
+                          )}`}
+                        </span>
+                      )}
+                      {agentAssisted && (
+                        <span
+                          className="fd-badge fd-badge--warning"
+                          data-testid="agent-assisted-badge"
+                        >
+                          Agent-Assisted
+                        </span>
+                      )}
                     </div>
                     <h2 className="fd-mono fd-break-all">{detail.decision.decisionId}</h2>
                     <p className="fd-muted fd-text-sm fd-mono">

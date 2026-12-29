@@ -1,7 +1,13 @@
 import {
   constantTimeEqualStrings,
+  hmacSha256Base64Url,
   hmacSha256Hex,
+  verifyHmacSignature,
 } from '@frown-detector/shared-types/crypto';
+import {
+  MAGIC_LINK_CONFIRM_PATH,
+  MAGIC_LINK_TOKEN_PREFIX,
+} from '../constants.js';
 
 export type FetchLike = typeof globalThis.fetch;
 
@@ -93,11 +99,27 @@ export interface MicroUxAdapter {
   verify(input: MicroUxVerifyInput): Promise<StepUpVerifyResult>;
 }
 
+export interface MagicLinkTokenPayload {
+  /** Pending step-up token stored in Redis (Zero raw PII). */
+  pendingToken: string;
+  /** Project ID bound to the pending step-up state. */
+  projectId: string;
+  /** Unix expiration timestamp in seconds. */
+  exp: number;
+}
+
+export interface MagicLinkAdapter {
+  signToken(payload: MagicLinkTokenPayload): string;
+  verifyToken(token: string, nowMs?: number): MagicLinkTokenPayload | null;
+  buildConfirmationUrl(params: { baseUrl: string; token: string }): string;
+}
+
 export interface StepUpAdapterRegistry {
   smartcaptcha: SmartCaptchaAdapter;
   flashcall: FlashCallAdapter;
   telegram: TelegramBotAdapter;
   microUx: MicroUxAdapter;
+  magicLink: MagicLinkAdapter;
 }
 
 // ---------------------------------------------------------------------------
@@ -309,11 +331,82 @@ export class DefaultMicroUxAdapter implements MicroUxAdapter {
   }
 }
 
-export function createDefaultStepUpAdapters(fetchImpl?: FetchLike): StepUpAdapterRegistry {
+export class DefaultMagicLinkAdapter implements MagicLinkAdapter {
+  private readonly secret: string;
+
+  constructor(secret: string) {
+    this.secret = secret;
+  }
+
+  signToken(payload: MagicLinkTokenPayload): string {
+    const compact: MagicLinkTokenPayload = {
+      pendingToken: payload.pendingToken,
+      projectId: payload.projectId,
+      exp: Math.floor(payload.exp),
+    };
+    const body = Buffer.from(JSON.stringify(compact), 'utf8').toString('base64url');
+    const sig = hmacSha256Base64Url(this.secret, `${MAGIC_LINK_TOKEN_PREFIX}.${body}`);
+    return `${MAGIC_LINK_TOKEN_PREFIX}.${body}.${sig}`;
+  }
+
+  verifyToken(token: string, nowMs = Date.now()): MagicLinkTokenPayload | null {
+    if (!this.secret || !token || typeof token !== 'string') return null;
+    const parts = token.split('.');
+    if (parts.length !== 3 || parts[0] !== MAGIC_LINK_TOKEN_PREFIX) return null;
+    const [, body, sig] = parts;
+    if (!body || !sig) return null;
+    if (!verifyHmacSignature(this.secret, `${MAGIC_LINK_TOKEN_PREFIX}.${body}`, sig, 'base64url')) {
+      return null;
+    }
+    try {
+      const parsed = JSON.parse(Buffer.from(body, 'base64url').toString('utf8')) as unknown;
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
+      const obj = parsed as Record<string, unknown>;
+      // Enforce zero-PII minimal token payload (no extra unexpected claims accepted)
+      const allowedKeys = ['pendingToken', 'projectId', 'exp'];
+      const keys = Object.keys(obj);
+      if (
+        keys.length !== allowedKeys.length ||
+        !keys.every((k) => allowedKeys.includes(k))
+      ) {
+        return null;
+      }
+      if (
+        typeof obj.pendingToken !== 'string' ||
+        obj.pendingToken.length < 8 ||
+        typeof obj.projectId !== 'string' ||
+        obj.projectId.length < 1 ||
+        typeof obj.exp !== 'number' ||
+        !Number.isFinite(obj.exp)
+      ) {
+        return null;
+      }
+      if (obj.exp * 1000 < nowMs) return null;
+      return {
+        pendingToken: obj.pendingToken,
+        projectId: obj.projectId,
+        exp: obj.exp,
+      };
+    } catch {
+      return null;
+    }
+  }
+
+  buildConfirmationUrl(params: { baseUrl: string; token: string }): string {
+    const cleanBase = params.baseUrl.replace(/\/+$/, '');
+    return `${cleanBase}${MAGIC_LINK_CONFIRM_PATH}?token=${encodeURIComponent(params.token)}`;
+  }
+}
+
+export function createDefaultStepUpAdapters(
+  fetchImpl?: FetchLike,
+  magicLinkTokenSecret = 'dev-magic-link-token-secret-change-me'
+): StepUpAdapterRegistry {
   return {
     smartcaptcha: new HttpSmartCaptchaAdapter({ fetchImpl }),
     flashcall: new HttpFlashCallAdapter({ fetchImpl }),
     telegram: new DefaultTelegramBotAdapter(),
     microUx: new DefaultMicroUxAdapter(),
+    magicLink: new DefaultMagicLinkAdapter(magicLinkTokenSecret),
   };
 }

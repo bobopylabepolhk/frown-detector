@@ -16,6 +16,7 @@ import type {
   WebhookEndpointRecord,
 } from './records.js';
 import type {
+  AgentChannel,
   ClientDirectives,
   ClusterFeatureVector,
   FrownVerdict,
@@ -26,6 +27,7 @@ import type {
   SignalInput,
   StepUpConfigProvider,
   StepUpProvider,
+  VerifiedAgentInfo,
   ZeroPiiHashes,
 } from './signals.js';
 import type { FlowGraphDocument, PendingStepUpState } from './flow-dsl.js';
@@ -83,12 +85,24 @@ export interface FlowEvaluationContext {
     clusterTenantsCount: number;
     phoneCrossTenantCount: number;
   };
-  velocityCounts?: Partial<Record<'device_id' | 'cluster_id' | 'phone_hash' | 'email_hash' | 'ip_subnet', number>>;
+  velocityCounts?: Partial<
+    Record<
+      | 'device_id'
+      | 'cluster_id'
+      | 'phone_hash'
+      | 'email_hash'
+      | 'ip_subnet'
+      | 'verified_agent'
+      | 'agent_assisted_session',
+      number
+    >
+  >;
   attribution?: {
     utmSource?: string;
     utmMedium?: string;
     utmCampaign?: string;
     placement?: string;
+    yclid?: string;
   };
   payloadIntegrity?: {
     validRuPhone?: boolean;
@@ -97,6 +111,9 @@ export interface FlowEvaluationContext {
   };
   payloadHashes?: ZeroPiiHashes;
   avgCpaRub?: number;
+  verifiedAgent?: VerifiedAgentInfo;
+  agentAssisted?: boolean;
+  agentChannel?: AgentChannel;
 }
 
 export interface FlowEvaluationResult {
@@ -114,6 +131,7 @@ export interface FlowEvaluationResult {
   };
   clientDirectives: ClientDirectives;
   shadowSimulatedStepUp?: string;
+  agentAssisted?: boolean;
 }
 
 export interface FlowEngine {

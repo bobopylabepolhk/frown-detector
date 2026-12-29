@@ -1,10 +1,12 @@
 import {
+  VERIFIED_AGENT_CATEGORIES,
   ZeroPiiHashesSchema,
   type FlowEngine,
   type FlowEvaluationContext,
   type FlowGraphDocument,
   type HotStateStore,
   type PendingStepUpState,
+  type VerifiedAgentInfo,
   type ZeroPiiHashes,
 } from '@frown-detector/shared-types';
 import { generatePendingToken } from '@frown-detector/shared-types/crypto';
@@ -47,6 +49,8 @@ export interface CreatePendingStateInput {
   ttlSec?: number;
   nowMs?: number;
   pendingToken?: string;
+  agentAssisted?: boolean;
+  verifiedAgent?: VerifiedAgentInfo;
 }
 
 export type ResumePendingResult =
@@ -120,6 +124,11 @@ export async function createPendingState(
   const nowMs = input.nowMs ?? Date.now();
   const pendingToken = input.pendingToken ?? generatePendingToken();
 
+  const isVerifiedUserActionAgent =
+    input.verifiedAgent?.verified === true &&
+    input.verifiedAgent.category === VERIFIED_AGENT_CATEGORIES.USER_ACTION_AGENT;
+  const persistedAgentAssisted = input.agentAssisted === true || isVerifiedUserActionAgent;
+
   const state: PendingStepUpState = {
     pendingToken,
     projectId: input.projectId,
@@ -132,6 +141,8 @@ export async function createPendingState(
     expiresAt: new Date(nowMs + ttlSec * 1000).toISOString(),
     executedNodeIds: [...input.executedNodeIds],
     payloadHashes: safeHashes,
+    ...(persistedAgentAssisted ? { agentAssisted: true } : {}),
+    ...(input.verifiedAgent !== undefined ? { verifiedAgent: input.verifiedAgent } : {}),
   };
 
   await store.setPending(state, ttlSec);
@@ -223,6 +234,15 @@ export async function resumePendingState(
 
   const nowMs = params.nowMs ?? Date.now();
   const expiresMs = Date.parse(state.expiresAt);
+  const effectiveCtx: FlowEvaluationContext = {
+    ...params.ctx,
+    ...(params.ctx.verifiedAgent === undefined && state.verifiedAgent !== undefined
+      ? { verifiedAgent: state.verifiedAgent }
+      : {}),
+    ...(state.agentAssisted === true || params.ctx.agentAssisted === true
+      ? { agentAssisted: true }
+      : {}),
+  };
   const resumeOptions: FlowEvaluateOptions = {
     nowMs,
     passTokenSecret: params.passTokenSecret,
@@ -233,7 +253,7 @@ export async function resumePendingState(
     return {
       status: 'expired',
       state,
-      evaluation: expirePendingState(engine, graph, state, params.ctx, resumeOptions),
+      evaluation: expirePendingState(engine, graph, state, effectiveCtx, resumeOptions),
     };
   }
 
@@ -241,7 +261,7 @@ export async function resumePendingState(
     return {
       status: 'expired',
       state,
-      evaluation: expirePendingState(engine, graph, state, params.ctx, resumeOptions),
+      evaluation: expirePendingState(engine, graph, state, effectiveCtx, resumeOptions),
     };
   }
 
@@ -249,7 +269,7 @@ export async function resumePendingState(
     graph,
     state,
     params.outcome,
-    params.ctx,
+    effectiveCtx,
     resumeOptions
   ) as ExtendedFlowEvaluationResult;
 

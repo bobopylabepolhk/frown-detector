@@ -8,7 +8,7 @@
 
 ---
 
-## 2. Locked Architectural Invariants (ADR-001–ADR-008)
+## 2. Locked Architectural Invariants (Zero-PII, No Inline Proxy, RKN Resilience & SDK Safety)
 - **Strict Zero-PII Pass-Through (152-FZ):** Never persist raw names, phones, emails, form payloads, or raw IP addresses in PostgreSQL, Redis, ClickHouse, or logs. Use transient in-memory HMAC hashing and return `deviceId` (`fd_did_*`), `clusterId` (`fd_cls_*`), and `decisionId` (`fd_dec_*`) to clients.
 - **No Inline Reverse Proxy on Client Domains:** Client sites keep their own hosting. Transport forensics (`JA4`, `H2/JA4H`, `TCP_INFO`, RTT delta) run solely on Frown Detector's RU Go Collector Ingress (`services/tls-ingress/`).
 - **RKN / TSPU Resilience:** RF-only hosting, TLS 1.3 **without ECH**, and `packages/dropin-script/dist/fd.min.js` strictly **`<= 14,336 B` gzipped** (checked via `node packages/dropin-script/scripts/check-size.mjs`).
@@ -24,7 +24,7 @@
 > **Rule:** Whenever you make a **breaking change or public API modification** to any shared or SDK package (`@frown-detector/shared-types`, `@frown-detector/sdk-client`, `@frown-detector/sdk-server`, `@frown-detector/sdk-next`, or `@frown-detector/dropin-script`), you **must come back and complete ALL 5 steps below** before finishing the task.
 
 1. **Consumer & Snippet Audit:** Grep `packages/`, `apps/`, `.ctx/`, `README.md`, and `TESTING_PLAN.md` for stale imports, removed exports, or outdated usage patterns (including snippet generators such as `apps/admin/src/components/IntegrationsHub.tsx`).
-2. **Spec & Doc Sync:** Update `.ctx/05-sdk-script-and-webhooks.md` (and any affected `.ctx/` ADR/spec files), the package `README.md`, and `TESTING_PLAN.md` in the same change. Add an explicit **Breaking Change / Migration** note describing what changed for callers.
+2. **Spec & Doc Sync:** Update `.ctx/05-sdk-script-and-webhooks.md` (and any affected `.ctx/` spec files), the package `README.md`, and `TESTING_PLAN.md` in the same change. Add an explicit **Breaking Change / Migration** note describing what changed for callers.
 3. **Dependency-Order Rebuild:** Re-emit `dist/` artifacts in order so downstream packages typecheck against fresh `.d.ts` declarations:
    - `packages/shared-types` → `packages/sdk-client` & `packages/sdk-server` → `packages/sdk-next` → `packages/dropin-script` (`scripts/build.mjs` + `scripts/check-size.mjs`).
 4. **Full Cross-Package Verification:** Run `tsc` and Vitest across **all affected packages** (inside each package directory via `Push-Location`):

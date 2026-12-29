@@ -2,7 +2,9 @@
 
 Browser SDK for Frown Detector: behavioral telemetry, cross-realm Worker probes, SHA-256 PoW, self-healing `deviceId`/`clusterId` storage, honeypot traps, pixel gatekeeping, and a dedicated non-mutating `fetch` wrapper.
 
-> **Breaking Change Notice:** `initFrownDetector()` **no longer monkey-patches `window.fetch` / `globalThis.fetch`**. Calling raw `fetch('/api/leads')` will **not** attach `X-FD-Token`, `X-FD-DID`, or `X-FD-Event-Ctx`. You must send protected requests through `client.fetch(...)`, `createFrownFetch(...)`, or `useFrownDetector().fetch(...)` (from `@frown-detector/sdk-next`). `XMLHttpRequest.prototype.open/send/abort` interception remains active for legacy XHR callers.
+> **Breaking Change Notice (AI Agent-Safe Verification & Non-Mutating Fetch):**
+> - `initFrownDetector()` **no longer monkey-patches `window.fetch` / `globalThis.fetch`**. Calling raw `fetch('/api/leads')` will **not** attach `X-FD-Token`, `X-FD-DID`, or `X-FD-Event-Ctx`. You must send protected requests through `client.fetch(...)`, `createFrownFetch(...)`, or `useFrownDetector().fetch(...)` (from `@frown-detector/sdk-next`). `XMLHttpRequest.prototype.open/send/abort` interception remains active for legacy XHR callers.
+> - **Honeypot Hardening & Opt-Out:** Honeypot wrappers now include `hidden`, `inert`, and `display: none` alongside `aria-hidden="true"`. `hiddenLinkTrap` is opt-in (`default: false`), removes visible `"Continue"` CTA text, and defaults to `onlyOnPaidAttribution: true` (`yclid`, `gclid`, or `utm_medium` in `rsya|cpc|yan`). Disabling honeypots via `honeypot: { enabled: false }` or `disableHoneypot: true` emits a `console.warn` explaining the trade-off (removes naive HTML-spam trap `DEC_HONEYPOT_FILLED`, while leaving hardened honeypots on raw DOM forms risks tripping unverified agents unless routed via WebMCP/MCP or custom Flow Builder policy).
 
 ## Quickstart Workflow
 
@@ -62,6 +64,10 @@ Wrap your app in `<FrownProvider config={...}>`, then call `const { fetch, regis
 
 ### 4. Standalone Fetch Wrapper (`createFrownFetch`)
 Use `createFrownFetch({ rules, callbacks, baseFetch, requestInterceptors, responseInterceptors })` if you need a standalone non-mutating wrapper without calling `initFrownDetector()`.
+
+### 5. WebMCP Helpers (Browser-Native AI Agent Integration)
+- `annotateWebMcpForm(formEl, { toolName, toolDescription, paramDescriptions })`: declaratively adds `toolname`, `tooldescription`, and `toolparamdescription` attributes using XSS-safe `setAttribute` setters.
+- `registerAgentLeadTool(client, { submitUrl, name?, description?, inputSchema?, requireUserInteraction? })`: registers an imperative tool on `document.modelContext` (falling back to `navigator.modelContext`), supports W3C HITL `requestUserInteraction`, submits through `client.fetch` (never `globalThis.fetch`) tagging `agentChannel: 'webmcp'`, and returns an `{ registered, name, unregister }` handle.
 
 ## Testing & Verification
 ```powershell

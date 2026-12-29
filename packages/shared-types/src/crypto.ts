@@ -187,7 +187,7 @@ export function generateApiKey(
 }
 
 // ---------------------------------------------------------------------------
-// Zero-PII Transient Hashing (ADR-008)
+// Zero-PII Transient Hashing (Strict Zero-PII Pass-Through / 152-FZ)
 // ---------------------------------------------------------------------------
 
 export function hashZeroPii(params: {

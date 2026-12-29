@@ -1,3 +1,25 @@
+import { VerifiedAgentCategorySchema } from '@frown-detector/shared-types';
+import { hmacSha256Hex } from '@frown-detector/shared-types/crypto';
+import {
+  DEFAULT_WEB_BOT_AUTH_ALLOWLIST,
+  MAGIC_LINK_SUBKEY_DOMAIN,
+  type WebBotAuthOriginEntry,
+} from './constants.js';
+
+export interface WebBotAuthJwk {
+  kty: string;
+  crv?: string;
+  x?: string;
+  kid?: string;
+  use?: string;
+  alg?: string;
+  [key: string]: unknown;
+}
+
+export interface WebBotAuthDirectoryDoc {
+  keys: WebBotAuthJwk[];
+}
+
 export interface CollectorConfig {
   nodeEnv: string;
   host: string;
@@ -9,6 +31,8 @@ export interface CollectorConfig {
   sessionTokenSecret: string;
   /** Secret for signing fdpt1 pixel-gate passTokens. */
   passTokenSecret: string;
+  /** Secret for signing fdml1 single-use out-of-band magic-link confirmation tokens for agent-assisted sessions. */
+  magicLinkTokenSecret: string;
   /** Secret for signing admin console HMAC session tokens. */
   adminJwtSecret: string;
   /** Platform-wide pepper exclusively for opt-in Global Threat Graph hashes. */
@@ -24,6 +48,16 @@ export interface CollectorConfig {
   devAllowUnsignedEdge: boolean;
   /** Base URL for admin forensics deep links inside outbound CRM payloads. */
   adminBaseUrl: string;
+  /** Public base URL of the collector API used to build magic-link confirmation URLs. */
+  collectorPublicBaseUrl: string;
+  /** Enable RFC 9421 Web Bot Auth verification in `/v1/collect` & `/v1/verify`. */
+  webBotAuthEnabled: boolean;
+  /** Allowlisted HTTPS `Signature-Agent` origins -> agent metadata (SSRF & trust guard). */
+  webBotAuthAllowlist: Record<string, WebBotAuthOriginEntry>;
+  /** Optional static JWKS snapshots keyed by allowlisted HTTPS origin. */
+  webBotAuthStaticJwks: Record<string, WebBotAuthDirectoryDoc>;
+  /** Allow cached HTTPS fetch from `/.well-known/http-message-signatures-directory` for allowlisted origins. */
+  webBotAuthAllowLiveJwksFetch: boolean;
   /** Default backoff schedule (ms) for zero-PII synchronous CRM webhook retries. */
   outboundRetryDelaysMs: number[];
   /** Timeout per outbound CRM webhook HTTP attempt (ms). */
@@ -83,6 +117,63 @@ function parseJsonMap(value: string | undefined): Record<string, string> {
   }
 }
 
+function parseWebBotAuthAllowlist(value: string | undefined): Record<string, WebBotAuthOriginEntry> {
+  const out: Record<string, WebBotAuthOriginEntry> = { ...DEFAULT_WEB_BOT_AUTH_ALLOWLIST };
+  if (!value) return out;
+  try {
+    const parsed = JSON.parse(value) as unknown;
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return out;
+    for (const [origin, entry] of Object.entries(parsed as Record<string, unknown>)) {
+      if (!entry || typeof entry !== 'object' || Array.isArray(entry)) continue;
+      const e = entry as Record<string, unknown>;
+      const name = typeof e.name === 'string' ? e.name.trim() : '';
+      const cat = VerifiedAgentCategorySchema.safeParse(e.category);
+      if (name && cat.success) {
+        try {
+          const normalized = new URL(origin);
+          if (normalized.protocol === 'https:') {
+            out[normalized.origin] = { name, category: cat.data };
+          }
+        } catch {
+          // Ignore malformed origin entries
+        }
+      }
+    }
+  } catch {
+    // Ignore malformed JSON env var
+  }
+  return out;
+}
+
+function parseStaticJwksMap(value: string | undefined): Record<string, WebBotAuthDirectoryDoc> {
+  const out: Record<string, WebBotAuthDirectoryDoc> = {};
+  if (!value) return out;
+  try {
+    const parsed = JSON.parse(value) as unknown;
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return out;
+    for (const [origin, doc] of Object.entries(parsed as Record<string, unknown>)) {
+      if (!doc || typeof doc !== 'object' || Array.isArray(doc)) continue;
+      const keys = (doc as Record<string, unknown>).keys;
+      if (!Array.isArray(keys)) continue;
+      const validKeys = keys.filter(
+        (k): k is WebBotAuthJwk =>
+          Boolean(k && typeof k === 'object' && !Array.isArray(k) && typeof (k as WebBotAuthJwk).kty === 'string')
+      );
+      try {
+        const normalized = new URL(origin);
+        if (normalized.protocol === 'https:' && validKeys.length > 0) {
+          out[normalized.origin] = { keys: validKeys };
+        }
+      } catch {
+        // Ignore malformed origin keys
+      }
+    }
+  } catch {
+    // Ignore malformed JSON env var
+  }
+  return out;
+}
+
 function parseRetryDelays(value: string | undefined): number[] {
   if (!value) return [...DEFAULT_OUTBOUND_RETRY_DELAYS_MS];
   const parts = value
@@ -105,6 +196,11 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): CollectorConfi
     return devFallback;
   };
 
+  const sessionTokenSecret = requireSecret(
+    'SESSION_TOKEN_SECRET',
+    'dev-session-token-secret-change-me'
+  );
+
   return {
     nodeEnv,
     host: env.HOST ?? '0.0.0.0',
@@ -114,14 +210,14 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): CollectorConfi
       'INTERNAL_EDGE_HMAC_KEY',
       'dev-internal-edge-hmac-key-change-me'
     ),
-    sessionTokenSecret: requireSecret(
-      'SESSION_TOKEN_SECRET',
-      'dev-session-token-secret-change-me'
-    ),
+    sessionTokenSecret,
     passTokenSecret: requireSecret(
       'PASS_TOKEN_SECRET',
       'dev-pass-token-secret-change-me'
     ),
+    magicLinkTokenSecret:
+      env.MAGIC_LINK_TOKEN_SECRET?.trim() ||
+      hmacSha256Hex(sessionTokenSecret, MAGIC_LINK_SUBKEY_DOMAIN),
     adminJwtSecret: requireSecret(
       'ADMIN_JWT_SECRET',
       'dev-admin-jwt-secret-change-me'
@@ -137,6 +233,15 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): CollectorConfi
     edgeMaxSkewMs: Math.max(500, parseIntOr(env.EDGE_MAX_SKEW_MS, DEFAULT_EDGE_MAX_SKEW_MS)),
     devAllowUnsignedEdge: isProd ? false : parseBool(env.DEV_ALLOW_UNSIGNED_EDGE, false),
     adminBaseUrl: (env.ADMIN_BASE_URL ?? 'https://admin.frown-detector.ru').replace(/\/+$/, ''),
+    collectorPublicBaseUrl: (
+      env.COLLECTOR_PUBLIC_BASE_URL ?? 'https://api.frown-detector.ru'
+    ).replace(/\/+$/, ''),
+    webBotAuthEnabled: parseBool(env.WEB_BOT_AUTH_ENABLED, true),
+    webBotAuthAllowlist: parseWebBotAuthAllowlist(env.WEB_BOT_AUTH_ALLOWLIST_JSON),
+    webBotAuthStaticJwks: parseStaticJwksMap(env.WEB_BOT_AUTH_STATIC_JWKS_JSON),
+    webBotAuthAllowLiveJwksFetch: isProd
+      ? parseBool(env.WEB_BOT_AUTH_ALLOW_LIVE_JWKS_FETCH, true)
+      : parseBool(env.WEB_BOT_AUTH_ALLOW_LIVE_JWKS_FETCH, false),
     outboundRetryDelaysMs: parseRetryDelays(env.OUTBOUND_RETRY_DELAYS_MS),
     outboundWebhookTimeoutMs: Math.max(
       250,

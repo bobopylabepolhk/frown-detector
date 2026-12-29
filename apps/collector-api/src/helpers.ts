@@ -1,23 +1,32 @@
-import type {
-  ControlPlaneStore,
-  DecisionRecord,
-  FlowEvaluationContext,
-  FlowGraphDocument,
-  HotStateStore,
-  OverrideAction,
-  ProjectRecord,
-  RiskBreakdown,
-  SignalEventRecord,
-  TelemetryStore,
-  TenantRecord,
-  TriggerType,
-  ZeroPiiHashes,
+import {
+  STEPUP_PROVIDERS,
+  type ControlPlaneStore,
+  type DecisionRecord,
+  type FlowEvaluationContext,
+  type FlowGraphDocument,
+  type HotStateStore,
+  type OverrideAction,
+  type ProjectRecord,
+  type RiskBreakdown,
+  type SignalEventRecord,
+  type StepUpProvider,
+  type TelemetryStore,
+  type TenantRecord,
+  type TriggerType,
+  type ZeroPiiHashes,
 } from '@frown-detector/shared-types';
 import { sha256Hex } from '@frown-detector/shared-types/crypto';
 import type { ExtendedFlowEngine, ExtendedFlowEvaluationResult } from '@frown-detector/flow-engine';
 import type { CollectorConfig } from './config.js';
 import type { StepUpAdapterRegistry } from './adapters/stepup.js';
 import { resolveStepUpCredential } from './config.js';
+import {
+  AGENT_VELOCITY_WINDOW_SEC,
+  MAGIC_LINK_AGENT_HINT,
+  MAGIC_LINK_DEFAULT_TTL_SEC,
+  MAGIC_LINK_MAX_TTL_SEC,
+  MAGIC_LINK_MIN_TTL_SEC,
+} from './constants.js';
 import { scrubPiiText } from './logger.js';
 
 const SAFE_UTM_TAG_RE = /^[a-z0-9][a-z0-9._-]{0,31}$/;
@@ -68,7 +77,7 @@ export function isSafeOutboundWebhookUrl(rawUrl: string): boolean {
     return false;
   }
 
-  const host = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, '');
+  const host = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, '').replace(/\.+$/, '');
   if (!host) return false;
   if (
     host === 'localhost' ||
@@ -130,6 +139,24 @@ export function isSafeOutboundWebhookUrl(rawUrl: string): boolean {
   }
 
   return true;
+}
+
+/**
+ * Strict SSRF guard for HTTPS-only public origins (used by Web Bot Auth JWKS fetches).
+ * Rejects non-HTTPS schemes, credentials, paths/queries, localhost, internal hosts,
+ * loopback, RFC1918, CGNAT, link-local / cloud metadata, and private IPv6 literals.
+ */
+export function isPublicHttpsOrigin(rawUrl: string): boolean {
+  let parsed: URL;
+  try {
+    parsed = new URL(rawUrl);
+  } catch {
+    return false;
+  }
+  if (parsed.protocol !== 'https:') return false;
+  if (parsed.username || parsed.password) return false;
+  if (parsed.pathname !== '/' || parsed.search !== '' || parsed.hash !== '') return false;
+  return isSafeOutboundWebhookUrl(parsed.origin);
 }
 
 export interface ActiveFlowBundle {
@@ -289,6 +316,9 @@ export async function collectVelocityAndGtg(params: {
   clusterId: string;
   hashes: ZeroPiiHashes;
   nowMs: number;
+  projectId?: string;
+  verifiedAgentName?: string;
+  agentAssisted?: boolean;
 }): Promise<{
   redisDown: boolean;
   velocity: {
@@ -299,7 +329,18 @@ export async function collectVelocityAndGtg(params: {
     phoneCount24h: number;
     subnetCount1h: number;
   };
-  velocityCounts: Partial<Record<'device_id' | 'cluster_id' | 'phone_hash' | 'email_hash' | 'ip_subnet', number>>;
+  velocityCounts: Partial<
+    Record<
+      | 'device_id'
+      | 'cluster_id'
+      | 'phone_hash'
+      | 'email_hash'
+      | 'ip_subnet'
+      | 'verified_agent'
+      | 'agent_assisted_session',
+      number
+    >
+  >;
   globalThreat: {
     optIn: boolean;
     clusterFraudScore: number;
@@ -319,7 +360,16 @@ export async function collectVelocityAndGtg(params: {
     subnetCount1h: 0,
   };
   const velocityCounts: Partial<
-    Record<'device_id' | 'cluster_id' | 'phone_hash' | 'email_hash' | 'ip_subnet', number>
+    Record<
+      | 'device_id'
+      | 'cluster_id'
+      | 'phone_hash'
+      | 'email_hash'
+      | 'ip_subnet'
+      | 'verified_agent'
+      | 'agent_assisted_session',
+      number
+    >
   > = {};
 
   const globalThreat = {
@@ -396,6 +446,31 @@ export async function collectVelocityAndGtg(params: {
         3_600
       );
       velocityCounts.ip_subnet = velocity.subnetCount1h;
+    }
+
+    if (params.verifiedAgentName) {
+      const agentScopeKey = `${params.projectId ?? 'default'}:${params.verifiedAgentName}`;
+      velocityCounts.verified_agent = await hotState.recordVelocityEvent(
+        tenant.id,
+        'verified_agent',
+        agentScopeKey,
+        nowMs,
+        AGENT_VELOCITY_WINDOW_SEC
+      );
+    }
+
+    if (params.agentAssisted) {
+      const sessionKey = deviceId || clusterId;
+      if (sessionKey) {
+        const assistedScopeKey = `${params.projectId ?? 'default'}:${sessionKey}`;
+        velocityCounts.agent_assisted_session = await hotState.recordVelocityEvent(
+          tenant.id,
+          'agent_assisted_session',
+          assistedScopeKey,
+          nowMs,
+          AGENT_VELOCITY_WINDOW_SEC
+        );
+      }
     }
 
     if (tenant.globalThreatOptIn) {
@@ -573,13 +648,58 @@ export async function buildChallengeUiPayload(params: {
   stepUpAdapters: StepUpAdapterRegistry;
   tenant: TenantRecord;
   pendingToken: string;
-  provider: 'pow' | 'smartcaptcha' | 'micro_ux' | 'flashcall_sms' | 'telegram_deeplink';
+  provider: StepUpProvider;
   nodeConfig: Record<string, unknown>;
+  /** Project ID used to bind HMAC magic-link confirmation tokens (zero PII). */
+  projectId?: string;
+  /** Optional clock override for deterministic token expiry. */
+  nowMs?: number;
+  /** Optional TTL (seconds) for magic-link confirmation token. */
+  ttlSec?: number;
   /** Transient RAM-only phone for initiating FlashCall OTP (never stored!). */
   transientPhone?: string;
 }): Promise<Record<string, unknown>> {
   const { provider, nodeConfig, pendingToken, tenant, controlPlane, config, stepUpAdapters } =
     params;
+
+  if (provider === STEPUP_PROVIDERS.MAGIC_LINK) {
+    const rawTtl =
+      typeof params.ttlSec === 'number'
+        ? params.ttlSec
+        : typeof nodeConfig.ttlSec === 'number'
+          ? nodeConfig.ttlSec
+          : MAGIC_LINK_DEFAULT_TTL_SEC;
+    const clampedTtl = Math.max(
+      MAGIC_LINK_MIN_TTL_SEC,
+      Math.min(MAGIC_LINK_MAX_TTL_SEC, Math.floor(rawTtl))
+    );
+    const exp = Math.floor((params.nowMs ?? Date.now()) / 1000) + clampedTtl;
+    const token = stepUpAdapters.magicLink.signToken({
+      pendingToken,
+      projectId: params.projectId ?? '',
+      exp,
+    });
+
+    let baseUrl = config.collectorPublicBaseUrl;
+    if (typeof nodeConfig.confirmUrlBase === 'string' && nodeConfig.confirmUrlBase.trim()) {
+      const candidate = nodeConfig.confirmUrlBase.trim();
+      if (isPublicHttpsOrigin(candidate)) {
+        baseUrl = candidate.replace(/\/+$/, '');
+      }
+    }
+
+    const confirmationUrl = stepUpAdapters.magicLink.buildConfirmationUrl({
+      baseUrl,
+      token,
+    });
+
+    return {
+      confirmationChannel: STEPUP_PROVIDERS.MAGIC_LINK,
+      confirmationUrl,
+      agentHint: MAGIC_LINK_AGENT_HINT,
+      expiresAt: new Date(exp * 1000).toISOString(),
+    };
+  }
 
   if (provider === 'telegram_deeplink') {
     const configs = await controlPlane.listStepUpConfigs(tenant.id);

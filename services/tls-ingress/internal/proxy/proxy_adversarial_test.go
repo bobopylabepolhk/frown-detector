@@ -30,6 +30,7 @@ import (
 	"frown-detector/tls-ingress/internal/config"
 	"frown-detector/tls-ingress/internal/ja4"
 	"frown-detector/tls-ingress/internal/signer"
+	"frown-detector/tls-ingress/internal/verifiedbot"
 )
 
 const (
@@ -181,7 +182,9 @@ func TestEndToEndTLSProxy_SpoofingStrip_H2Emission_And_HostEnforcement(t *testin
 		"X-FD-JA4", "X-FD-JA4H", "X-FD-H2", "X-FD-JA4T",
 		"X-FD-TCP-TTL", "X-FD-TCP-RTT-US", "X-FD-TLS-RTT-US",
 		"X-FD-IP-HMAC", "X-FD-IP-SUBNET-HMAC", "X-FD-ASN", "X-FD-ASN-TYPE",
-		"X-FD-GEO-CC", "X-FD-GEO-REGION", "X-FD-Transient-IP",
+		"X-FD-GEO-CC", "X-FD-GEO-REGION",
+		"X-FD-Verified-Agent", "X-FD-Verified-Agent-Category", "X-FD-Verified-Agent-Method",
+		"X-FD-Transient-IP",
 		"X-Forwarded-For", "X-Real-IP",
 	} {
 		req.Header.Set(k, "forged-value")
@@ -214,6 +217,15 @@ func TestEndToEndTLSProxy_SpoofingStrip_H2Emission_And_HostEnforcement(t *testin
 	}
 	if got.Header.Get("X-Forwarded-For") != "" || got.Header.Get("X-Real-IP") != "" {
 		t.Errorf("raw forwarding headers leaked upstream: xff=%q xri=%q", got.Header.Get("X-Forwarded-For"), got.Header.Get("X-Real-IP"))
+	}
+	if got.Header.Get(signer.HeaderVerifiedAgent) != "" ||
+		got.Header.Get(signer.HeaderVerifiedAgentCategory) != "" ||
+		got.Header.Get(signer.HeaderVerifiedAgentMethod) != "" {
+		t.Errorf("spoofed X-FD-Verified-Agent* headers leaked upstream: %q %q %q",
+			got.Header.Get(signer.HeaderVerifiedAgent),
+			got.Header.Get(signer.HeaderVerifiedAgentCategory),
+			got.Header.Get(signer.HeaderVerifiedAgentMethod),
+		)
 	}
 	if got.Header.Get(signer.HeaderJA4) == "" || strings.Contains(got.Header.Get(signer.HeaderJA4), "forged") {
 		t.Errorf("expected real X-FD-JA4, got %q", got.Header.Get(signer.HeaderJA4))
@@ -491,6 +503,77 @@ func TestConcurrentBurst_SlowClientShedding_And_HandshakeLatency(t *testing.T) {
 
 	// Ensure cleanup drains metaByConn cleanly.
 	_ = srv
+}
+
+// TestVerifiedAgentHeaders_SignedAndClientSpoofStripped verifies proxy signs Layer 0
+// verified agent headers from verifiedbot and unconditionally strips spoofed client values.
+func TestVerifiedAgentHeaders_SignedAndClientSpoofStripped(t *testing.T) {
+	var gotHeader http.Header
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotHeader = r.Header.Clone()
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer upstream.Close()
+
+	cfg := makeTestConfig(t, upstream.URL, false, nil)
+	srv := NewServer(cfg, asn.NewLocalClassifier(nil), slog.New(slog.NewJSONHandler(io.Discard, nil)))
+	vb := verifiedbot.New(verifiedbot.Options{EnableFCrDNS: false, CacheHMACKey: []byte(proxyDaily)})
+	if err := vb.AddCIDRRule("OAI-SearchBot", verifiedbot.CategorySearchCrawler, []string{"oai-searchbot"}, "198.51.100.0/24"); err != nil {
+		t.Fatal(err)
+	}
+	srv.SetVerifiedBotVerifier(vb)
+
+	// Positive CIDR + UA match overrides any forged headers and is covered by HMAC signature.
+	req := httptest.NewRequest("GET", "https://fd.client.ru/robots.txt", nil)
+	req.RemoteAddr = "198.51.100.12:44321"
+	req.Header.Set("User-Agent", "Mozilla/5.0 (compatible; OAI-SearchBot/1.0)")
+	req.Header.Set(signer.HeaderVerifiedAgent, "FakeSpoofBot")
+	req.Header.Set(signer.HeaderVerifiedAgentCategory, "ad_verifier")
+	req.Header.Set(signer.HeaderVerifiedAgentMethod, "web_bot_auth")
+
+	rec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200", rec.Code)
+	}
+	if gotHeader.Get(signer.HeaderVerifiedAgent) != "OAI-SearchBot" ||
+		gotHeader.Get(signer.HeaderVerifiedAgentCategory) != verifiedbot.CategorySearchCrawler ||
+		gotHeader.Get(signer.HeaderVerifiedAgentMethod) != verifiedbot.MethodCIDRFeed {
+		t.Errorf("unexpected verified agent headers: agent=%q cat=%q method=%q",
+			gotHeader.Get(signer.HeaderVerifiedAgent),
+			gotHeader.Get(signer.HeaderVerifiedAgentCategory),
+			gotHeader.Get(signer.HeaderVerifiedAgentMethod),
+		)
+	}
+	ver := signer.New(proxyEdgeKey, proxyDaily, proxyPepper, false)
+	if err := ver.Verify(gotHeader, time.Now(), 5*time.Second); err != nil {
+		t.Errorf("HMAC verification failed on signed verified-agent headers: %v", err)
+	}
+
+	// Negative case: forged headers with non-matching IP are stripped completely.
+	req2 := httptest.NewRequest("GET", "https://fd.client.ru/", nil)
+	req2.RemoteAddr = "203.0.113.55:12345"
+	req2.Header.Set("User-Agent", "Mozilla/5.0 (compatible; OAI-SearchBot/1.0)")
+	req2.Header.Set(signer.HeaderVerifiedAgent, "OAI-SearchBot")
+	req2.Header.Set(signer.HeaderVerifiedAgentCategory, "search_crawler")
+	req2.Header.Set(signer.HeaderVerifiedAgentMethod, "cidr_feed")
+
+	rec2 := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec2, req2)
+
+	if gotHeader.Get(signer.HeaderVerifiedAgent) != "" ||
+		gotHeader.Get(signer.HeaderVerifiedAgentCategory) != "" ||
+		gotHeader.Get(signer.HeaderVerifiedAgentMethod) != "" {
+		t.Errorf("unverified client headers leaked upstream: %q %q %q",
+			gotHeader.Get(signer.HeaderVerifiedAgent),
+			gotHeader.Get(signer.HeaderVerifiedAgentCategory),
+			gotHeader.Get(signer.HeaderVerifiedAgentMethod),
+		)
+	}
+	if err := ver.Verify(gotHeader, time.Now(), 5*time.Second); err != nil {
+		t.Errorf("HMAC verification failed after stripping spoofed headers: %v", err)
+	}
 }
 
 // BenchmarkTLSHandshakeAndJA4Peek measures per-handshake overhead.

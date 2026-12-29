@@ -1,10 +1,12 @@
 import type {
+  AgentChannel,
   CoverageGap,
   FrownDecision,
   FrownVerdict,
+  VerifiedAgentInfo,
 } from '@frown-detector/shared-types';
 
-export type { FrownDecision, FrownVerdict, CoverageGap };
+export type { FrownDecision, FrownVerdict, CoverageGap, AgentChannel, VerifiedAgentInfo };
 
 export type FrownTriggerType = 'form_submit' | 'cta_click' | 'quiz_step' | 'api_check';
 
@@ -14,6 +16,8 @@ export type HeaderMapLike =
 
 export interface FrownRequestLike {
   headers: HeaderMapLike;
+  url?: string;
+  method?: string;
 }
 
 export interface TransientPiiInput {
@@ -29,6 +33,17 @@ export interface VerifyContextInput {
   utmCampaign?: string;
   yclid?: string;
   placement?: string;
+  agentChannel?: AgentChannel;
+}
+
+export interface AgentChallengeResponseBody {
+  ok: false;
+  status: 'human_confirmation_required' | 'challenge_required';
+  decisionId: string;
+  agentAssisted: boolean;
+  verifiedAgent?: VerifiedAgentInfo;
+  allowPixel: false;
+  challenge?: FrownDecision['challenge'];
 }
 
 export interface VerifyTestOptions {

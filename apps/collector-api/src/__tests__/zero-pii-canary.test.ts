@@ -59,7 +59,7 @@ function assertZeroCanaries(label: string, haystack: string, extraCanaries: stri
   }
 }
 
-describe('Zero-PII Canary Leak Audit (152-FZ / ADR-008)', () => {
+describe('Zero-PII Canary Leak Audit (152-FZ Strict Zero-PII Pass-Through)', () => {
   let fx: TestFixture;
 
   afterEach(async () => {

@@ -1,5 +1,10 @@
 import { describe, it, expect, vi } from 'vitest';
-import { withFrownDetector, checkFrownAction } from './server.js';
+import {
+  withFrownDetector,
+  checkFrownAction,
+  createAgentLeadMcpHandler,
+  formatAgentChallengeResponse,
+} from './index.js';
 
 const SECRET_TEST = 'fd_sec_test_' + 'a'.repeat(48);
 
@@ -105,8 +110,56 @@ describe('sdk-next adversarial suite', () => {
     expect(body).toEqual({
       ok: false,
       status: 'challenge_required',
+      decisionId: 'fd_dec_01JFX9K2M4P6Q8R0S2T4V6W8YZ',
+      agentAssisted: false,
+      allowPixel: false,
       challenge,
     });
+  });
+
+  it('returns human_confirmation_required HTTP 202 for agent-assisted challenge and re-exports MCP kit', async () => {
+    const challenge = {
+      pendingToken: 'pend_ml_01',
+      provider: 'magic_link',
+      expiresAt: new Date(Date.now() + 300_000).toISOString(),
+      uiPayload: {},
+      confirmationChannel: 'magic_link',
+      confirmationUrl: 'https://api.frown-detector.ru/v1/stepup/magic-link/pend_ml_01',
+      agentHint: 'Ask user to confirm via magic link.',
+    };
+    const verifiedAgent = {
+      verified: true,
+      name: 'TrustedAgent',
+      category: 'user_action_agent',
+      method: 'web_bot_auth',
+    };
+    const wrapped = withFrownDetector(vi.fn(), {
+      secretKey: SECRET_TEST,
+      fetchImpl: mockFetchReturning(
+        makeDecision({
+          verdict: 'challenge',
+          allowPixel: false,
+          agentAssisted: true,
+          verifiedAgent,
+          challenge,
+        })
+      ),
+    });
+
+    const res = await wrapped(new Request('https://client.ru/api/leads', { method: 'POST' }));
+    expect(res.status).toBe(202);
+    expect(await res.json()).toEqual({
+      ok: false,
+      status: 'human_confirmation_required',
+      decisionId: 'fd_dec_01JFX9K2M4P6Q8R0S2T4V6W8YZ',
+      agentAssisted: true,
+      verifiedAgent,
+      allowPixel: false,
+      challenge,
+    });
+
+    expect(typeof createAgentLeadMcpHandler).toBe('function');
+    expect(typeof formatAgentChallengeResponse).toBe('function');
   });
 
   it('invokes handler on allow, quarantine_crm, and when autoHandleVerdicts is false', async () => {

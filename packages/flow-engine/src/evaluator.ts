@@ -1,5 +1,10 @@
 import {
+  FLOW_AUDIT_MARKERS,
+  FROWN_VERDICTS,
+  STEPUP_NODE_TYPE_MAP,
+  STEPUP_PROVIDERS,
   TRIGGER_NODE_TYPES,
+  VERIFIED_AGENT_CATEGORIES,
   type ClientDirectives,
   type FlowEdge,
   type FlowEvaluationContext,
@@ -17,19 +22,21 @@ import { MAX_FLOW_STEPS } from './validator.js';
 const TRIGGER_TYPE_SET = new Set<string>(TRIGGER_NODE_TYPES);
 
 export const STEPUP_NODE_TO_PROVIDER: Readonly<Partial<Record<FlowNodeType, StepUpProvider>>> = {
-  challenge_pow: 'pow',
-  challenge_smartcaptcha: 'smartcaptcha',
-  challenge_micro_ux: 'micro_ux',
-  challenge_flashcall_sms: 'flashcall_sms',
-  challenge_telegram_deeplink: 'telegram_deeplink',
+  [STEPUP_NODE_TYPE_MAP.POW]: STEPUP_PROVIDERS.POW,
+  [STEPUP_NODE_TYPE_MAP.SMARTCAPTCHA]: STEPUP_PROVIDERS.SMARTCAPTCHA,
+  [STEPUP_NODE_TYPE_MAP.MICRO_UX]: STEPUP_PROVIDERS.MICRO_UX,
+  [STEPUP_NODE_TYPE_MAP.FLASHCALL_SMS]: STEPUP_PROVIDERS.FLASHCALL_SMS,
+  [STEPUP_NODE_TYPE_MAP.TELEGRAM_DEEPLINK]: STEPUP_PROVIDERS.TELEGRAM_DEEPLINK,
+  [STEPUP_NODE_TYPE_MAP.MAGIC_LINK]: STEPUP_PROVIDERS.MAGIC_LINK,
 };
 
 export const STEPUP_NODE_TO_SHADOW_LABEL: Readonly<Partial<Record<FlowNodeType, string>>> = {
-  challenge_pow: 'would_challenge_pow',
-  challenge_smartcaptcha: 'would_challenge_smartcaptcha',
-  challenge_micro_ux: 'would_challenge_micro_ux',
-  challenge_flashcall_sms: 'would_challenge_flashcall',
-  challenge_telegram_deeplink: 'would_challenge_telegram',
+  [STEPUP_NODE_TYPE_MAP.POW]: 'would_challenge_pow',
+  [STEPUP_NODE_TYPE_MAP.SMARTCAPTCHA]: 'would_challenge_smartcaptcha',
+  [STEPUP_NODE_TYPE_MAP.MICRO_UX]: 'would_challenge_micro_ux',
+  [STEPUP_NODE_TYPE_MAP.FLASHCALL_SMS]: 'would_challenge_flashcall',
+  [STEPUP_NODE_TYPE_MAP.TELEGRAM_DEEPLINK]: 'would_challenge_telegram',
+  [STEPUP_NODE_TYPE_MAP.MAGIC_LINK]: 'would_challenge_magic_link',
 };
 
 const HARD_ANOMALY_PREFIXES = ['BRW_', 'DEC_', 'POW_'] as const;
@@ -110,6 +117,24 @@ function evaluateUtmSourceBranch(node: FlowNode, ctx: FlowEvaluationContext): st
       }
     }
   }
+
+  // Paid Yandex Direct clicks carrying `yclid` without `utm_medium` should still
+  // match paid medium cases instead of silently downgrading to organic thresholds.
+  if (
+    field === 'utm_medium' &&
+    !value &&
+    typeof ctx.attribution?.yclid === 'string' &&
+    ctx.attribution.yclid.trim().length > 0 &&
+    Array.isArray(cfg.cases)
+  ) {
+    const paidTokens = new Set(['cpc', 'ppc', 'rsya', 'yan', 'paid']);
+    for (const c of cfg.cases) {
+      if (c.equals.some((candidate) => paidTokens.has(candidate.trim().toLowerCase()))) {
+        return c.handle;
+      }
+    }
+  }
+
   return 'default';
 }
 
@@ -127,24 +152,31 @@ function evaluateRiskScoreBranch(node: FlowNode, ctx: FlowEvaluationContext): st
     return null;
   }
 
+  const branches = Array.isArray(cfg.branches)
+    ? [...cfg.branches].sort((a, b) => b.minScore - a.minScore)
+    : [];
+  const matchedBranch = branches.find((branch) => ctx.breakdown.riskScore >= branch.minScore);
+
   if (
     cfg.lowConfidenceTo &&
     typeof cfg.minConfidence === 'number' &&
     ctx.breakdown.confidence < cfg.minConfidence
   ) {
+    // Monotonic risk-floor escalation: never downgrade a higher-severity match
+    // into lowConfidenceTo when tokens are stripped to lower confidence.
+    const lowConfBranch = branches.find((b) => b.handle === cfg.lowConfidenceTo);
+    if (
+      matchedBranch &&
+      (lowConfBranch
+        ? matchedBranch.minScore > lowConfBranch.minScore
+        : matchedBranch.minScore >= 70)
+    ) {
+      return matchedBranch.handle;
+    }
     return cfg.lowConfidenceTo;
   }
 
-  const branches = Array.isArray(cfg.branches)
-    ? [...cfg.branches].sort((a, b) => b.minScore - a.minScore)
-    : [];
-
-  for (const branch of branches) {
-    if (ctx.breakdown.riskScore >= branch.minScore) {
-      return branch.handle;
-    }
-  }
-  return 'else';
+  return matchedBranch ? matchedBranch.handle : 'else';
 }
 
 function evaluateReasonCodeMatch(node: FlowNode, ctx: FlowEvaluationContext): string {
@@ -186,16 +218,76 @@ function evaluateGlobalThreatCheck(node: FlowNode, ctx: FlowEvaluationContext): 
   return 'clean';
 }
 
-function evaluateVelocityGate(node: FlowNode, ctx: FlowEvaluationContext): string {
+function isVerifiedUserActionAgent(ctx: FlowEvaluationContext): boolean {
+  return (
+    ctx.verifiedAgent?.verified === true &&
+    ctx.verifiedAgent.category === VERIFIED_AGENT_CATEGORIES.USER_ACTION_AGENT
+  );
+}
+
+function isAgentAssistedContext(ctx: FlowEvaluationContext): boolean {
+  return ctx.agentAssisted === true || isVerifiedUserActionAgent(ctx);
+}
+
+function isProtectedCrawler(ctx: FlowEvaluationContext): boolean {
+  if (ctx.verifiedAgent?.verified !== true) return false;
+  const cat = ctx.verifiedAgent.category;
+  return (
+    cat === VERIFIED_AGENT_CATEGORIES.SEARCH_CRAWLER ||
+    cat === VERIFIED_AGENT_CATEGORIES.GEO_CRAWLER ||
+    cat === VERIFIED_AGENT_CATEGORIES.USER_FETCHER ||
+    cat === VERIFIED_AGENT_CATEGORIES.AD_VERIFIER
+  );
+}
+
+function evaluateVerifiedAgentBranch(
+  ctx: FlowEvaluationContext
+): 'geo_crawler' | 'ad_verifier' | 'user_action_agent' | 'unverified' {
+  const agent = ctx.verifiedAgent;
+  if (!agent?.verified) return 'unverified';
+  switch (agent.category) {
+    case VERIFIED_AGENT_CATEGORIES.GEO_CRAWLER:
+    case VERIFIED_AGENT_CATEGORIES.SEARCH_CRAWLER:
+    case VERIFIED_AGENT_CATEGORIES.USER_FETCHER:
+      return 'geo_crawler';
+    case VERIFIED_AGENT_CATEGORIES.AD_VERIFIER:
+      return 'ad_verifier';
+    case VERIFIED_AGENT_CATEGORIES.USER_ACTION_AGENT:
+      return 'user_action_agent';
+    default:
+      return 'unverified';
+  }
+}
+
+function evaluateVelocityGate(
+  node: FlowNode,
+  ctx: FlowEvaluationContext,
+  enforceStrictVerifiedAgentRate = false
+): string {
   const cfg = (node.config ?? {}) as {
-    dimension?: 'device_id' | 'cluster_id' | 'phone_hash' | 'email_hash' | 'ip_subnet';
+    dimension?:
+      | 'device_id'
+      | 'cluster_id'
+      | 'phone_hash'
+      | 'email_hash'
+      | 'ip_subnet'
+      | 'verified_agent'
+      | 'agent_assisted_session';
     limit?: number;
   };
   const dimension = cfg.dimension ?? 'device_id';
   const limit = typeof cfg.limit === 'number' ? cfg.limit : 1;
-  const count = ctx.velocityCounts?.[dimension] ?? 0;
+  const rawCount = ctx.velocityCounts?.[dimension];
 
-  if (!Number.isFinite(count) || !Number.isFinite(limit)) {
+  // When verified_agent_branch sets enforceStrictRateLimit=true, missing verified_agent
+  // counter telemetry fails closed instead of defaulting to 0.
+  if (enforceStrictVerifiedAgentRate && dimension === 'verified_agent' && rawCount === undefined) {
+    return 'exceeded';
+  }
+
+  const count = rawCount ?? 0;
+
+  if (!Number.isFinite(count) || !Number.isFinite(limit) || count < 0 || limit <= 0) {
     return 'exceeded';
   }
 
@@ -237,10 +329,11 @@ function buildQuarantineFallback(
   executedNodeIds: string[],
   clientDirectives: ClientDirectives,
   emitWebhook: boolean,
-  shadowSimulatedStepUp?: string
+  shadowSimulatedStepUp?: string,
+  agentAssisted?: boolean
 ): ExtendedFlowEvaluationResult {
   return {
-    verdict: 'quarantine_crm',
+    verdict: FROWN_VERDICTS.QUARANTINE_CRM,
     allowPixel: false,
     executedNodeIds,
     emitWebhook,
@@ -248,6 +341,7 @@ function buildQuarantineFallback(
     crmStage: 'quarantine',
     clientDirectives,
     ...(shadowSimulatedStepUp ? { shadowSimulatedStepUp } : {}),
+    ...(agentAssisted ? { agentAssisted: true } : {}),
   };
 }
 
@@ -265,12 +359,14 @@ function runTraversal(
       ? Math.min(Math.max(1, Math.floor(graph.maxSteps)), MAX_FLOW_STEPS)
       : MAX_FLOW_STEPS;
   const isShadow = ctx.isShadowEval === true;
+  const agentAssisted = isAgentAssistedContext(ctx);
   const nowMs = options?.nowMs ?? Date.now();
   const avgCpaRub = typeof ctx.avgCpaRub === 'number' && Number.isFinite(ctx.avgCpaRub) ? Math.max(0, ctx.avgCpaRub) : 0;
 
   const clientDirectives: ClientDirectives = {};
   let emitWebhook = false;
   let allowSetEmitWebhook = false;
+  let enforceStrictVerifiedAgentRate = false;
   let shadowSimulatedStepUp: string | undefined;
   let sawTarpit = false;
   let pendingPassTokenTtlSec: number | undefined;
@@ -290,7 +386,8 @@ function runTraversal(
         executedNodeIds,
         clientDirectives,
         isShadow ? false : emitWebhook,
-        shadowSimulatedStepUp
+        shadowSimulatedStepUp,
+        agentAssisted
       );
     }
 
@@ -300,7 +397,8 @@ function runTraversal(
         executedNodeIds,
         clientDirectives,
         isShadow ? false : emitWebhook,
-        shadowSimulatedStepUp
+        shadowSimulatedStepUp,
+        agentAssisted
       );
     }
 
@@ -336,7 +434,8 @@ function runTraversal(
           executedNodeIds,
           clientDirectives,
           isShadow ? false : emitWebhook,
-          shadowSimulatedStepUp
+          shadowSimulatedStepUp,
+          agentAssisted
         );
       }
       currentNodeId = getNextNodeId(edgesBySourceHandle, node.id, handle);
@@ -348,12 +447,20 @@ function runTraversal(
       continue;
     }
     if (node.type === 'velocity_gate') {
-      const handle = evaluateVelocityGate(node, ctx);
+      const handle = evaluateVelocityGate(node, ctx, enforceStrictVerifiedAgentRate);
       currentNodeId = getNextNodeId(edgesBySourceHandle, node.id, handle);
       continue;
     }
     if (node.type === 'payload_integrity_check') {
       const handle = evaluatePayloadIntegrity(node, ctx);
+      currentNodeId = getNextNodeId(edgesBySourceHandle, node.id, handle);
+      continue;
+    }
+    if (node.type === 'verified_agent_branch') {
+      const handle = evaluateVerifiedAgentBranch(ctx);
+      if (cfg.enforceStrictRateLimit === true && handle === 'user_action_agent') {
+        enforceStrictVerifiedAgentRate = true;
+      }
       currentNodeId = getNextNodeId(edgesBySourceHandle, node.id, handle);
       continue;
     }
@@ -366,19 +473,20 @@ function runTraversal(
         shadowSimulatedStepUp = simulated;
         executedNodeIds.push(simulated);
         return {
-          verdict: 'challenge',
+          verdict: FROWN_VERDICTS.CHALLENGE,
           allowPixel: false,
           executedNodeIds,
           emitWebhook: false,
           estSavedRub: 0,
           clientDirectives,
           shadowSimulatedStepUp: simulated,
+          ...(agentAssisted ? { agentAssisted: true } : {}),
         };
       }
 
       const ttlSec = typeof cfg.ttlSec === 'number' && cfg.ttlSec > 0 ? Math.min(cfg.ttlSec, 900) : 600;
       const result: ExtendedFlowEvaluationResult = {
-        verdict: 'challenge',
+        verdict: FROWN_VERDICTS.CHALLENGE,
         allowPixel: false,
         executedNodeIds,
         emitWebhook,
@@ -390,15 +498,24 @@ function runTraversal(
           config: { ...cfg },
         },
         clientDirectives,
+        ...(agentAssisted ? { agentAssisted: true } : {}),
       };
 
       if (options?.pendingToken) {
-        result.challenge = {
+        const challenge: StepUpChallengeSpec = {
           pendingToken: options.pendingToken,
           provider: stepUpProvider,
           expiresAt: new Date(nowMs + ttlSec * 1000).toISOString(),
           uiPayload: { ...cfg },
         };
+        if (agentAssisted) {
+          challenge.confirmationChannel = stepUpProvider;
+          challenge.agentHint =
+            stepUpProvider === STEPUP_PROVIDERS.MAGIC_LINK
+              ? 'Out-of-band human confirmation required via magic link; do not retry or bypass.'
+              : 'Human step-up confirmation required before completing this submission.';
+        }
+        result.challenge = challenge;
       }
       return result;
     }
@@ -415,13 +532,14 @@ function runTraversal(
       const nextId = getNextNodeId(edgesBySourceHandle, node.id, 'next');
       if (!nextId) {
         return {
-          verdict: 'tarpit',
+          verdict: FROWN_VERDICTS.TARPIT,
           allowPixel: false,
           executedNodeIds,
           emitWebhook: isShadow ? false : emitWebhook,
           estSavedRub: avgCpaRub,
           clientDirectives,
           ...(shadowSimulatedStepUp ? { shadowSimulatedStepUp } : {}),
+          ...(agentAssisted ? { agentAssisted: true } : {}),
         };
       }
       currentNodeId = nextId;
@@ -429,6 +547,12 @@ function runTraversal(
     }
 
     if (node.type === 'mask_or_swap_dom') {
+      // Crawler DOM-masking safety guard (anti-cloaking): never cloak Search/GEO crawlers or Ad Verifiers.
+      if (isProtectedCrawler(ctx)) {
+        executedNodeIds.push(FLOW_AUDIT_MARKERS.CRAWLER_DOM_MASK_SUPPRESSED);
+        currentNodeId = getNextNodeId(edgesBySourceHandle, node.id, 'next');
+        continue;
+      }
       if (Array.isArray(cfg.selectors)) {
         const merged = new Set([
           ...(clientDirectives.maskDomSelectors ?? []),
@@ -470,8 +594,12 @@ function runTraversal(
 
     // Terminal nodes
     if (node.type === 'allow_and_gate_pixel') {
-      terminalVerdict = 'allow';
-      allowPixel = true;
+      // Agent-safe pixel hygiene guard: never fire ad-network CPA pixels or mint passTokens
+      // for verified bots/agents or agent-assisted sessions.
+      const suppressPixelForAgent =
+        ctx.verifiedAgent?.verified === true || ctx.agentAssisted === true;
+      terminalVerdict = FROWN_VERDICTS.ALLOW;
+      allowPixel = !suppressPixelForAgent;
       estSavedRub = 0;
       delete clientDirectives.tarpitDelayMs;
       delete clientDirectives.tarpitPowBits;
@@ -479,7 +607,9 @@ function runTraversal(
         emitWebhook = true;
         allowSetEmitWebhook = true;
       }
-      if (!isShadow && options?.passTokenSecret) {
+      if (suppressPixelForAgent) {
+        pendingPassTokenTtlSec = undefined;
+      } else if (!isShadow && options?.passTokenSecret) {
         const rawTtl = cfg.passTokenTtlSec;
         pendingPassTokenTtlSec =
           typeof rawTtl === 'number' && Number.isFinite(rawTtl) && rawTtl > 0
@@ -492,7 +622,7 @@ function runTraversal(
     }
 
     if (node.type === 'shadowban') {
-      terminalVerdict = 'shadowban';
+      terminalVerdict = FROWN_VERDICTS.SHADOWBAN;
       allowPixel = false;
       emitWebhook = false;
       allowSetEmitWebhook = false;
@@ -507,11 +637,11 @@ function runTraversal(
     }
 
     if (node.type === 'quarantine_crm') {
-      if (terminalVerdict === 'allow' && allowSetEmitWebhook) {
+      if (terminalVerdict === FROWN_VERDICTS.ALLOW && allowSetEmitWebhook) {
         emitWebhook = false;
         allowSetEmitWebhook = false;
       }
-      terminalVerdict = 'quarantine_crm';
+      terminalVerdict = FROWN_VERDICTS.QUARANTINE_CRM;
       allowPixel = false;
       pendingPassTokenTtlSec = undefined;
       crmStage = typeof cfg.crmStage === 'string' ? cfg.crmStage : 'quarantine';
@@ -525,7 +655,7 @@ function runTraversal(
   if (terminalVerdict) {
     let passToken: string | undefined;
     if (
-      terminalVerdict === 'allow' &&
+      terminalVerdict === FROWN_VERDICTS.ALLOW &&
       allowPixel &&
       !isShadow &&
       options?.passTokenSecret &&
@@ -545,24 +675,26 @@ function runTraversal(
       verdict: terminalVerdict,
       allowPixel,
       executedNodeIds,
-      emitWebhook: isShadow || terminalVerdict === 'shadowban' ? false : emitWebhook,
+      emitWebhook: isShadow || terminalVerdict === FROWN_VERDICTS.SHADOWBAN ? false : emitWebhook,
       estSavedRub,
       ...(crmStage ? { crmStage } : {}),
       ...(passToken ? { passToken } : {}),
       clientDirectives,
       ...(shadowSimulatedStepUp ? { shadowSimulatedStepUp } : {}),
+      ...(agentAssisted ? { agentAssisted: true } : {}),
     };
   }
 
   if (sawTarpit) {
     return {
-      verdict: 'tarpit',
+      verdict: FROWN_VERDICTS.TARPIT,
       allowPixel: false,
       executedNodeIds,
       emitWebhook: isShadow ? false : emitWebhook,
       estSavedRub: avgCpaRub,
       clientDirectives,
       ...(shadowSimulatedStepUp ? { shadowSimulatedStepUp } : {}),
+      ...(agentAssisted ? { agentAssisted: true } : {}),
     };
   }
 
@@ -571,7 +703,8 @@ function runTraversal(
     executedNodeIds,
     clientDirectives,
     isShadow ? false : emitWebhook,
-    shadowSimulatedStepUp
+    shadowSimulatedStepUp,
+    agentAssisted
   );
 }
 
@@ -594,6 +727,16 @@ export function resumeFlow(
   ctx: FlowEvaluationContext,
   options?: FlowEvaluateOptions
 ): ExtendedFlowEvaluationResult {
+  const effectiveCtx: FlowEvaluationContext = {
+    ...ctx,
+    ...(ctx.verifiedAgent === undefined && pending.verifiedAgent !== undefined
+      ? { verifiedAgent: pending.verifiedAgent }
+      : {}),
+    ...(pending.agentAssisted === true || ctx.agentAssisted === true
+      ? { agentAssisted: true }
+      : {}),
+  };
+  const agentAssisted = isAgentAssistedContext(effectiveCtx);
   const { edgesBySourceHandle } = buildGraphIndex(graph);
   const nextNodeId = getNextNodeId(edgesBySourceHandle, pending.nodeId, outcome);
 
@@ -607,13 +750,14 @@ export function resumeFlow(
       estSavedRub: 0,
       crmStage: outcome === 'timeout' ? 'quarantine_timeout' : 'quarantine',
       clientDirectives: {},
+      ...(agentAssisted ? { agentAssisted: true } : {}),
     };
   }
 
   return runTraversal(
     graph,
     nextNodeId,
-    ctx,
+    effectiveCtx,
     pending.executedNodeIds,
     {
       ...options,

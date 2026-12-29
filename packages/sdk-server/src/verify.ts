@@ -1,4 +1,5 @@
 import {
+  FROWN_HEADERS,
   FrownDecisionSchema,
   FrownVerdictSchema,
   parseApiKeyPrefix,
@@ -8,6 +9,7 @@ import {
 import { generateDecisionId, hmacSha256Hex } from '@frown-detector/shared-types/crypto';
 import { hashTransientPii } from './pii.js';
 import type {
+  AgentChallengeResponseBody,
   FrownRequestLike,
   HeaderMapLike,
   VerifyRequestOptions,
@@ -60,11 +62,72 @@ function buildDegradedDecision(
   };
 }
 
+const CTRL_CHAR_RE = /[\u0000-\u001f\u007f]/;
+
+function sanitizeOrigHeaderValue(value: string | undefined): string | undefined {
+  if (typeof value !== 'string') return undefined;
+  const trimmed = value.trim();
+  if (trimmed.length === 0 || CTRL_CHAR_RE.test(trimmed)) return undefined;
+  return trimmed;
+}
+
+function extractOriginalRequestMeta(
+  request: Request | FrownRequestLike,
+  headersObj: HeaderMapLike
+): { authority?: string; method?: string; path?: string } {
+  const rawUrl = typeof request.url === 'string' && request.url.trim().length > 0 ? request.url : undefined;
+  const hostHeader = sanitizeOrigHeaderValue(getHeader(headersObj, 'host'));
+  let authority: string | undefined = hostHeader;
+  let path: string | undefined;
+
+  if (rawUrl) {
+    try {
+      const parsed = new URL(rawUrl);
+      authority = sanitizeOrigHeaderValue(parsed.host) ?? hostHeader;
+      path = sanitizeOrigHeaderValue(`${parsed.pathname}${parsed.search}`);
+    } catch {
+      if (rawUrl.startsWith('/')) {
+        path = sanitizeOrigHeaderValue(rawUrl);
+      }
+    }
+  }
+
+  const rawMethod =
+    typeof request.method === 'string' && request.method.trim().length > 0
+      ? sanitizeOrigHeaderValue(request.method.trim().toUpperCase())
+      : undefined;
+
+  return {
+    authority,
+    method: rawMethod,
+    path,
+  };
+}
+
+/**
+ * Formats an HTTP 202 challenge payload with explicit non-deceptive status for
+ * AI agents (`human_confirmation_required`) and interactive callers (`challenge_required`).
+ */
+export function formatAgentChallengeResponse(
+  decision: FrownDecision
+): AgentChallengeResponseBody {
+  return {
+    ok: false,
+    status: decision.agentAssisted ? 'human_confirmation_required' : 'challenge_required',
+    decisionId: decision.decisionId,
+    agentAssisted: Boolean(decision.agentAssisted),
+    verifiedAgent: decision.verifiedAgent,
+    allowPixel: false,
+    challenge: decision.challenge,
+  };
+}
+
 /**
  * Verifies an incoming HTTP request against the Frown Detector Core API (`/v1/verify`).
  *
  * - Reads `FROWN_DETECTOR_SECRET_KEY` from `process.env` when `options.secretKey` is omitted.
  * - Accepts Web `Request` / `Headers` or plain Node header dictionaries.
+ * - Forwards RFC 9421 Web Bot Auth headers and original authority/method/path (never raw IP!).
  * - Hashes transient PII (`phone`, `email`) via HMAC-SHA256 in memory — never logs raw PII.
  * - Sends `X-FD-Test-Verdict` / `X-FD-Test-Score` when `testOptions` is supplied (server
  *   enforces rejection on `fd_sec_live_*` keys).
@@ -78,13 +141,17 @@ export async function verifyRequest(
     return buildDegradedDecision(options, undefined, 'SDK_NETWORK_ERROR');
   }
   const headersObj = request.headers;
-  const fdDid = getHeader(headersObj, 'x-fd-did');
-  const fdToken = getHeader(headersObj, 'x-fd-token');
-  const fdEventCtx = getHeader(headersObj, 'x-fd-event-ctx');
-  const userAgent = getHeader(headersObj, 'user-agent');
+  const fdDid = getHeader(headersObj, FROWN_HEADERS.DEVICE_ID);
+  const fdToken = getHeader(headersObj, FROWN_HEADERS.TOKEN);
+  const fdEventCtx = getHeader(headersObj, FROWN_HEADERS.EVENT_CTX);
+  const userAgent = getHeader(headersObj, FROWN_HEADERS.USER_AGENT);
   const secChUa = getHeader(headersObj, 'sec-ch-ua');
   const secChUaPlatform = getHeader(headersObj, 'sec-ch-ua-platform');
   const acceptLanguage = getHeader(headersObj, 'accept-language');
+  const signature = getHeader(headersObj, FROWN_HEADERS.SIGNATURE);
+  const signatureInput = getHeader(headersObj, FROWN_HEADERS.SIGNATURE_INPUT);
+  const signatureAgent = getHeader(headersObj, FROWN_HEADERS.SIGNATURE_AGENT);
+  const origMeta = extractOriginalRequestMeta(request, headersObj);
 
   const secretKey = options.secretKey ?? process.env.FROWN_DETECTOR_SECRET_KEY;
   if (!secretKey || secretKey.trim().length === 0) {
@@ -123,6 +190,13 @@ export async function verifyRequest(
   if (secChUa) outboundHeaders['Sec-CH-UA'] = secChUa;
   if (secChUaPlatform) outboundHeaders['Sec-CH-UA-Platform'] = secChUaPlatform;
   if (acceptLanguage) outboundHeaders['Accept-Language'] = acceptLanguage;
+  // Forward RFC 9421 Web Bot Auth headers and original request metadata only (never raw client IP).
+  if (signatureInput) outboundHeaders[FROWN_HEADERS.SIGNATURE_INPUT] = signatureInput;
+  if (signature) outboundHeaders[FROWN_HEADERS.SIGNATURE] = signature;
+  if (signatureAgent) outboundHeaders[FROWN_HEADERS.SIGNATURE_AGENT] = signatureAgent;
+  if (origMeta.authority) outboundHeaders[FROWN_HEADERS.ORIG_AUTHORITY] = origMeta.authority;
+  if (origMeta.method) outboundHeaders[FROWN_HEADERS.ORIG_METHOD] = origMeta.method;
+  if (origMeta.path) outboundHeaders[FROWN_HEADERS.ORIG_PATH] = origMeta.path;
 
   // Forward deterministic test override headers; Core API strictly rejects/ignores them
   // on fd_sec_live_* keys and emits TEST_OVERRIDE_REJECTED_ON_LIVE.

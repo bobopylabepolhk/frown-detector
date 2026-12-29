@@ -554,7 +554,7 @@ describe('Direct View Route Bypass Tests', () => {
       </AdminProvider>
     );
 
-    const gtgSwitch = await screen.findByRole('switch');
+    const gtgSwitch = await screen.findByRole('switch', { name: /Toggle Global Threat Graph/i });
     fireEvent.click(gtgSwitch);
     await waitFor(() => {
       expect(gtgSpy).toHaveBeenCalledWith('tnt_clinic_msk', false);

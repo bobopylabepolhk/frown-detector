@@ -1,6 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import {
   ALL_FLOW_NODE_TYPES,
+  FLOW_AUDIT_MARKERS,
+  STEPUP_PROVIDERS,
+  VERIFIED_AGENT_CATEGORIES,
+  VERIFIED_AGENT_METHODS,
   type FlowEdge,
   type FlowEvaluationContext,
   type FlowGraphDocument,
@@ -50,8 +54,8 @@ function deepFreeze<T>(obj: T): T {
   return obj;
 }
 
-describe('Evaluator — All 25 FlowNodeTypes Coverage (evaluator.ts)', () => {
-  it('EVAL-ALL-25: exercises every single FlowNodeType at least once', () => {
+describe('Evaluator — All 27 FlowNodeTypes Coverage (evaluator.ts)', () => {
+  it('EVAL-ALL-27: exercises every single FlowNodeType at least once', () => {
     const exercised = new Set<FlowNodeType>();
 
     // 6 Trigger nodes
@@ -102,6 +106,7 @@ describe('Evaluator — All 25 FlowNodeTypes Coverage (evaluator.ts)', () => {
           blockDisposableEmailHash: true,
           rejectMissingFdToken: true,
         }),
+        makeNode('va', 'verified_agent_branch', { enforceStrictRateLimit: true }),
         makeNode('msk', 'mask_or_swap_dom', { selectors: ['.phone', '.phone'], swapContactBlock: true }),
         makeNode('wh', 'emit_webhook'),
         makeNode('tag', 'tag_metrika_param', { params: { fd_verdict: 'ok', n: 1, b: true } }),
@@ -127,7 +132,11 @@ describe('Evaluator — All 25 FlowNodeTypes Coverage (evaluator.ts)', () => {
         makeEdge('vel', 'exceeded', 'q'),
         makeEdge('vel', 'ok', 'pi'),
         makeEdge('pi', 'invalid', 'q'),
-        makeEdge('pi', 'valid', 'msk'),
+        makeEdge('pi', 'valid', 'va'),
+        makeEdge('va', 'geo_crawler', 'msk'),
+        makeEdge('va', 'ad_verifier', 'msk'),
+        makeEdge('va', 'user_action_agent', 'msk'),
+        makeEdge('va', 'unverified', 'msk'),
         makeEdge('msk', 'next', 'wh'),
         makeEdge('wh', 'next', 'tag'),
         makeEdge('tag', 'next', 'a'),
@@ -163,13 +172,14 @@ describe('Evaluator — All 25 FlowNodeTypes Coverage (evaluator.ts)', () => {
 
     for (const n of condGraph.nodes) exercised.add(n.type);
 
-    // 5 Step-up nodes
+    // 6 Step-up nodes
     const stepUps: FlowNodeType[] = [
       'challenge_pow',
       'challenge_smartcaptcha',
       'challenge_micro_ux',
       'challenge_flashcall_sms',
       'challenge_telegram_deeplink',
+      'challenge_magic_link',
     ];
     for (const st of stepUps) {
       const g: FlowGraphDocument = {
@@ -189,7 +199,9 @@ describe('Evaluator — All 25 FlowNodeTypes Coverage (evaluator.ts)', () => {
           makeEdge('t', 'next', 'c'),
           makeEdge('c', 'pass', 'a'),
           makeEdge('c', 'fail', 'q'),
-          ...(st === 'challenge_flashcall_sms' || st === 'challenge_telegram_deeplink'
+          ...(st === 'challenge_flashcall_sms' ||
+          st === 'challenge_telegram_deeplink' ||
+          st === 'challenge_magic_link'
             ? [makeEdge('c', 'timeout', 'q')]
             : []),
         ],
@@ -250,6 +262,27 @@ describe('Evaluator — Boundary & Edge Case Attacks', () => {
     expect(evaluateFlow(riskGraph, makeCtx({ breakdown: { riskScore: 5, confidence: 0.59, reasonCodes: [], coverageGaps: [], signals: [] } })).verdict).toBe('quarantine_crm');
     // Exact minConfidence 0.6 does NOT trigger lowConfidenceTo
     expect(evaluateFlow(riskGraph, makeCtx({ breakdown: { riskScore: 5, confidence: 0.6, reasonCodes: [], coverageGaps: [], signals: [] } })).verdict).toBe('allow');
+  });
+
+  it('EVAL-RISK-LOWCONF-MONOTONIC: lowConfidenceTo escalates low scores to gray but never downgrades high scores from shadowban', () => {
+    expect(
+      evaluateFlow(
+        riskGraph,
+        makeCtx({ breakdown: { riskScore: 5, confidence: 0.4, reasonCodes: [], coverageGaps: [], signals: [] } })
+      ).verdict
+    ).toBe('quarantine_crm');
+    expect(
+      evaluateFlow(
+        riskGraph,
+        makeCtx({ breakdown: { riskScore: 75, confidence: 0.4, reasonCodes: [], coverageGaps: [], signals: [] } })
+      ).verdict
+    ).toBe('shadowban');
+    expect(
+      evaluateFlow(
+        riskGraph,
+        makeCtx({ breakdown: { riskScore: 100, confidence: 0.4, reasonCodes: [], coverageGaps: [], signals: [] } })
+      ).verdict
+    ).toBe('shadowban');
   });
 
   it('EVAL-RISK-NAN [SECURITY/BUG]: riskScore=NaN or confidence=NaN must fail SAFE (not allow pixel)', () => {
@@ -713,5 +746,217 @@ describe('Evaluator — Boundary & Edge Case Attacks', () => {
     expect(res.verdict).toBe('quarantine_crm');
     expect(res.allowPixel).toBe(false);
     expect(res.crmStage).toBe('quarantine_timeout');
+  });
+});
+
+describe('Evaluator — Layer 0 Verified Agents, Magic Link & Safety Guards', () => {
+  it('EVAL-AGENT-BRANCH: routes verified_agent_branch categories accurately', () => {
+    const g: FlowGraphDocument = {
+      schemaVersion: '1.0',
+      flowId: 'f_vab',
+      version: 1,
+      name: 'vab',
+      entryNodeId: 't',
+      maxSteps: 10,
+      nodes: [
+        makeNode('t', 'on_form_submit'),
+        makeNode('va', 'verified_agent_branch'),
+        makeNode('a_geo', 'allow_and_gate_pixel'),
+        makeNode('a_ad', 'allow_and_gate_pixel'),
+        makeNode('ml', 'challenge_magic_link', { provider: 'magic_link', ttlSec: 600 }),
+        makeNode('a_unv', 'allow_and_gate_pixel'),
+        makeNode('q', 'quarantine_crm'),
+      ],
+      edges: [
+        makeEdge('t', 'next', 'va'),
+        makeEdge('va', 'geo_crawler', 'a_geo'),
+        makeEdge('va', 'ad_verifier', 'a_ad'),
+        makeEdge('va', 'user_action_agent', 'ml'),
+        makeEdge('va', 'unverified', 'a_unv'),
+        makeEdge('ml', 'pass', 'a_unv'),
+        makeEdge('ml', 'fail', 'q'),
+        makeEdge('ml', 'timeout', 'q'),
+      ],
+    };
+
+    for (const cat of [
+      VERIFIED_AGENT_CATEGORIES.GEO_CRAWLER,
+      VERIFIED_AGENT_CATEGORIES.SEARCH_CRAWLER,
+      VERIFIED_AGENT_CATEGORIES.USER_FETCHER,
+    ]) {
+      const r = evaluateFlow(
+        g,
+        makeCtx({
+          verifiedAgent: {
+            verified: true,
+            name: 'Bot',
+            category: cat,
+            method: VERIFIED_AGENT_METHODS.WEB_BOT_AUTH,
+          },
+        }),
+        { passTokenSecret: TEST_SECRET, projectId: 'p1' }
+      );
+      expect(r.executedNodeIds).toContain('a_geo');
+      expect(r.allowPixel).toBe(false);
+      expect(r.passToken).toBeUndefined();
+    }
+
+    const ad = evaluateFlow(
+      g,
+      makeCtx({
+        verifiedAgent: {
+          verified: true,
+          name: 'YandexAdVerifier',
+          category: VERIFIED_AGENT_CATEGORIES.AD_VERIFIER,
+          method: VERIFIED_AGENT_METHODS.FCRDNS,
+        },
+      }),
+      { passTokenSecret: TEST_SECRET, projectId: 'p1' }
+    );
+    expect(ad.executedNodeIds).toContain('a_ad');
+    expect(ad.allowPixel).toBe(false);
+    expect(ad.passToken).toBeUndefined();
+
+    const agent = evaluateFlow(
+      g,
+      makeCtx({
+        verifiedAgent: {
+          verified: true,
+          name: 'ChatGPT-Agent',
+          category: VERIFIED_AGENT_CATEGORIES.USER_ACTION_AGENT,
+          method: VERIFIED_AGENT_METHODS.WEB_BOT_AUTH,
+        },
+      }),
+      { pendingToken: 'ptok_ml_1', nowMs: 1_700_000_000_000 }
+    );
+    expect(agent.verdict).toBe('challenge');
+    expect(agent.agentAssisted).toBe(true);
+    expect(agent.pendingStepUp?.provider).toBe(STEPUP_PROVIDERS.MAGIC_LINK);
+    expect(agent.challenge?.confirmationChannel).toBe(STEPUP_PROVIDERS.MAGIC_LINK);
+    expect(agent.challenge?.agentHint).toBeTruthy();
+
+    // Spoofed (verified: false) falls into unverified branch and fires pixel normally
+    const spoof = evaluateFlow(
+      g,
+      makeCtx({
+        verifiedAgent: {
+          verified: false,
+          name: 'FakeAgent',
+          category: VERIFIED_AGENT_CATEGORIES.USER_ACTION_AGENT,
+          method: VERIFIED_AGENT_METHODS.WEB_BOT_AUTH,
+        },
+      }),
+      { passTokenSecret: TEST_SECRET, projectId: 'p1' }
+    );
+    expect(spoof.executedNodeIds).toContain('a_unv');
+    expect(spoof.allowPixel).toBe(true);
+    expect(spoof.passToken).toBeDefined();
+    expect(spoof.agentAssisted).toBeUndefined();
+  });
+
+  it('EVAL-AGENT-MASK: suppresses mask_or_swap_dom for search_crawler, geo_crawler, and ad_verifier', () => {
+    const g: FlowGraphDocument = {
+      schemaVersion: '1.0',
+      flowId: 'f_mask_guard',
+      version: 1,
+      name: 'mask_guard',
+      entryNodeId: 't',
+      maxSteps: 10,
+      nodes: [
+        makeNode('t', 'on_form_submit'),
+        makeNode('m', 'mask_or_swap_dom', { selectors: ['a[href^="tel:"]'], swapContactBlock: true }),
+        makeNode('s', 'shadowban'),
+      ],
+      edges: [makeEdge('t', 'next', 'm'), makeEdge('m', 'next', 's')],
+    };
+
+    for (const cat of [
+      VERIFIED_AGENT_CATEGORIES.SEARCH_CRAWLER,
+      VERIFIED_AGENT_CATEGORIES.GEO_CRAWLER,
+      VERIFIED_AGENT_CATEGORIES.AD_VERIFIER,
+    ]) {
+      const r = evaluateFlow(
+        g,
+        makeCtx({
+          verifiedAgent: {
+            verified: true,
+            name: 'Crawler',
+            category: cat,
+            method: VERIFIED_AGENT_METHODS.CIDR_FEED,
+          },
+        })
+      );
+      expect(r.clientDirectives.maskDomSelectors).toBeUndefined();
+      expect(r.clientDirectives.swapContactBlock).toBeUndefined();
+      expect(r.executedNodeIds).toContain(FLOW_AUDIT_MARKERS.CRAWLER_DOM_MASK_SUPPRESSED);
+    }
+
+    // Non-protected verified user_action_agent still executes mask_or_swap_dom normally
+    const ua = evaluateFlow(
+      g,
+      makeCtx({
+        verifiedAgent: {
+          verified: true,
+          name: 'Agent',
+          category: VERIFIED_AGENT_CATEGORIES.USER_ACTION_AGENT,
+          method: VERIFIED_AGENT_METHODS.WEB_BOT_AUTH,
+        },
+      })
+    );
+    expect(ua.clientDirectives.maskDomSelectors).toEqual(['a[href^="tel:"]']);
+    expect(ua.clientDirectives.swapContactBlock).toBe(true);
+    expect(ua.executedNodeIds).not.toContain(FLOW_AUDIT_MARKERS.CRAWLER_DOM_MASK_SUPPRESSED);
+  });
+
+  it('EVAL-AGENT-VELOCITY: supports verified_agent and agent_assisted_session dimensions', () => {
+    const g: FlowGraphDocument = {
+      schemaVersion: '1.0',
+      flowId: 'f_vel_agent',
+      version: 1,
+      name: 'vel_agent',
+      entryNodeId: 't',
+      maxSteps: 10,
+      nodes: [
+        makeNode('t', 'on_form_submit'),
+        makeNode('v1', 'velocity_gate', { dimension: 'verified_agent', limit: 5, windowSec: 3600 }),
+        makeNode('v2', 'velocity_gate', { dimension: 'agent_assisted_session', limit: 2, windowSec: 3600 }),
+        makeNode('a', 'allow_and_gate_pixel'),
+        makeNode('q', 'quarantine_crm'),
+      ],
+      edges: [
+        makeEdge('t', 'next', 'v1'),
+        makeEdge('v1', 'exceeded', 'q'),
+        makeEdge('v1', 'ok', 'v2'),
+        makeEdge('v2', 'exceeded', 'q'),
+        makeEdge('v2', 'ok', 'a'),
+      ],
+    };
+
+    expect(evaluateFlow(g, makeCtx({ velocityCounts: { verified_agent: 5, agent_assisted_session: 2 } })).verdict).toBe('allow');
+    expect(evaluateFlow(g, makeCtx({ velocityCounts: { verified_agent: 6, agent_assisted_session: 1 } })).verdict).toBe('quarantine_crm');
+    expect(evaluateFlow(g, makeCtx({ velocityCounts: { verified_agent: 1, agent_assisted_session: 3 } })).verdict).toBe('quarantine_crm');
+  });
+
+  it('EVAL-AGENT-PIXEL: forces allowPixel=false, suppresses passToken, and sets agentAssisted=true on allow_and_gate_pixel for agentAssisted sessions', () => {
+    const g: FlowGraphDocument = {
+      schemaVersion: '1.0',
+      flowId: 'f_px_agent',
+      version: 1,
+      name: 'px_agent',
+      entryNodeId: 't',
+      maxSteps: 10,
+      nodes: [makeNode('t', 'on_form_submit'), makeNode('a', 'allow_and_gate_pixel', { passTokenTtlSec: 300, emitWebhook: true })],
+      edges: [makeEdge('t', 'next', 'a')],
+    };
+
+    const r = evaluateFlow(g, makeCtx({ agentAssisted: true }), {
+      passTokenSecret: TEST_SECRET,
+      projectId: 'p1',
+    });
+    expect(r.verdict).toBe('allow');
+    expect(r.allowPixel).toBe(false);
+    expect(r.passToken).toBeUndefined();
+    expect(r.emitWebhook).toBe(true);
+    expect(r.agentAssisted).toBe(true);
   });
 });

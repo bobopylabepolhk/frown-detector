@@ -1,7 +1,9 @@
-import type {
-  BlueprintCategory,
-  FlowGraphDocument,
-  StepUpConfigProvider,
+import {
+  STEPUP_CONFIG_PROVIDERS,
+  STEPUP_NODE_TYPE_MAP,
+  type BlueprintCategory,
+  type FlowGraphDocument,
+  type StepUpConfigProvider,
 } from '@frown-detector/shared-types';
 
 export interface FlowBlueprintDefinition {
@@ -9,7 +11,8 @@ export interface FlowBlueprintDefinition {
     | 'tilda-lead-shield'
     | 'nextjs-b2b-form'
     | 'messenger-funnel-guard'
-    | 'anti-buksy-quiz';
+    | 'anti-buksy-quiz'
+    | 'geo-agent-safe';
   name: string;
   category: BlueprintCategory;
   description: string;
@@ -566,6 +569,192 @@ export const ANTI_BUKSY_QUIZ_BLUEPRINT: FlowBlueprintDefinition = {
   },
 };
 
+// ---------------------------------------------------------------------------
+// Blueprint 5: GEO & Agent-Safe Lead Funnel (Layer 0 Verified Agents & OOB Magic-Link Confirmation)
+// ---------------------------------------------------------------------------
+
+export const GEO_AGENT_SAFE_BLUEPRINT: FlowBlueprintDefinition = {
+  id: 'geo-agent-safe',
+  name: 'GEO & Agent-Safe Lead Funnel',
+  category: 'geo_agent_safe',
+  description:
+    'Protects SEO/GEO-sensitive landing pages and WebMCP/MCP agent-enabled funnels. Allows verified crawlers and ad verifiers without DOM masking or CPA pixel firing, enforces strict velocity limits and OOB magic-link confirmation for delegated user_action_agents, and applies stricter paid-vs-organic scoring for unverified traffic.',
+  requiredProviders: [STEPUP_CONFIG_PROVIDERS.MAGIC_LINK],
+  graph: {
+    schemaVersion: '1.0',
+    flowId: 'bp_geo_agent_safe',
+    version: 1,
+    name: 'GEO & Agent-Safe Lead Funnel',
+    entryNodeId: 'trig_submit',
+    maxSteps: 20,
+    nodes: [
+      {
+        id: 'trig_submit',
+        type: 'on_form_submit',
+        label: 'Form / WebMCP / MCP Submit',
+        position: { x: 0, y: 260 },
+        config: { formIdPattern: '*' },
+      },
+      {
+        id: 'agent_split',
+        type: 'verified_agent_branch',
+        label: 'Layer 0 Verified Agent Branch',
+        position: { x: 260, y: 260 },
+        config: { enforceStrictRateLimit: true },
+      },
+      {
+        id: 'vel_agent',
+        type: 'velocity_gate',
+        label: 'Verified Agent Rate Limit (5/h)',
+        position: { x: 560, y: 160 },
+        config: { dimension: 'verified_agent', limit: 5, windowSec: 3600 },
+      },
+      {
+        id: 'ch_magic_link',
+        type: STEPUP_NODE_TYPE_MAP.MAGIC_LINK,
+        label: 'OOB Magic-Link Confirmation',
+        position: { x: 860, y: 180 },
+        config: { provider: STEPUP_CONFIG_PROVIDERS.MAGIC_LINK, ttlSec: 600 },
+      },
+      {
+        id: 'utm_split',
+        type: 'utm_source_branch',
+        label: 'Paid (RSYA/CPC) vs Organic',
+        position: { x: 560, y: 400 },
+        config: {
+          field: 'utm_medium',
+          cases: [{ handle: 'paid', equals: ['rsya', 'yan', 'cpc', 'ppc'] }],
+        },
+      },
+      {
+        id: 'score_paid',
+        type: 'risk_score_branch',
+        label: 'Paid Traffic Strict Scoring',
+        position: { x: 860, y: 340 },
+        config: {
+          branches: [
+            { handle: 'high', minScore: 70 },
+            { handle: 'gray', minScore: 40 },
+          ],
+          lowConfidenceTo: 'gray',
+          minConfidence: 0.6,
+        },
+      },
+      {
+        id: 'vel_organic_agent',
+        type: 'velocity_gate',
+        label: 'Agent-Assisted Session Limit (3/h)',
+        position: { x: 860, y: 500 },
+        config: { dimension: 'agent_assisted_session', limit: 3, windowSec: 3600 },
+      },
+      {
+        id: 'score_organic',
+        type: 'risk_score_branch',
+        label: 'Organic Risk Thresholds',
+        position: { x: 1140, y: 500 },
+        config: {
+          branches: [
+            { handle: 'high', minScore: 80 },
+            { handle: 'gray', minScore: 45 },
+          ],
+          lowConfidenceTo: 'gray',
+          minConfidence: 0.6,
+        },
+      },
+      {
+        id: 'act_tarpit',
+        type: 'tarpit',
+        label: 'CPU Tarpit (6s)',
+        position: { x: 1140, y: 320 },
+        config: { delayMs: 6000, powBits: 20 },
+      },
+      {
+        id: 'act_shadowban',
+        type: 'shadowban',
+        label: 'Shadowban (Fake OK)',
+        position: { x: 1420, y: 340 },
+        config: {
+          message: 'Спасибо! Ваша заявка принята.',
+          countSavedRub: true,
+        },
+      },
+      {
+        id: 'act_quarantine_rate',
+        type: 'quarantine_crm',
+        label: 'Quarantine (Agent Rate Limited)',
+        position: { x: 860, y: 40 },
+        config: {
+          crmStage: 'quarantine_agent_rate_limit',
+          countSavedRub: false,
+        },
+      },
+      {
+        id: 'act_quarantine',
+        type: 'quarantine_crm',
+        label: 'CRM Quarantine (No Pixel)',
+        position: { x: 1420, y: 180 },
+        config: {
+          crmStage: 'quarantine',
+          countSavedRub: false,
+        },
+      },
+      {
+        id: 'act_allow_crawler',
+        type: 'allow_and_gate_pixel',
+        label: 'Allow Verified Crawler (No Pixel)',
+        position: { x: 560, y: 20 },
+        config: {
+          passTokenTtlSec: 300,
+          emitWebhook: false,
+        },
+      },
+      {
+        id: 'act_allow_agent',
+        type: 'allow_and_gate_pixel',
+        label: 'Allow Confirmed Agent (No Pixel)',
+        position: { x: 1420, y: 40 },
+        config: {
+          passTokenTtlSec: 300,
+          emitWebhook: true,
+        },
+      },
+      {
+        id: 'act_allow_human',
+        type: 'allow_and_gate_pixel',
+        label: 'Allow Human + Fire Pixel',
+        position: { x: 1420, y: 500 },
+        config: {
+          passTokenTtlSec: 300,
+          emitWebhook: true,
+        },
+      },
+    ],
+    edges: [
+      { id: 'e1', source: 'trig_submit', sourceHandle: 'next', target: 'agent_split' },
+      { id: 'e2', source: 'agent_split', sourceHandle: 'geo_crawler', target: 'act_allow_crawler' },
+      { id: 'e3', source: 'agent_split', sourceHandle: 'ad_verifier', target: 'act_allow_crawler' },
+      { id: 'e4', source: 'agent_split', sourceHandle: 'user_action_agent', target: 'vel_agent' },
+      { id: 'e5', source: 'agent_split', sourceHandle: 'unverified', target: 'utm_split' },
+      { id: 'e6', source: 'vel_agent', sourceHandle: 'exceeded', target: 'act_quarantine_rate' },
+      { id: 'e7', source: 'vel_agent', sourceHandle: 'ok', target: 'ch_magic_link' },
+      { id: 'e8', source: 'ch_magic_link', sourceHandle: 'pass', target: 'act_allow_agent' },
+      { id: 'e9', source: 'ch_magic_link', sourceHandle: 'fail', target: 'act_quarantine' },
+      { id: 'e10', source: 'ch_magic_link', sourceHandle: 'timeout', target: 'act_quarantine' },
+      { id: 'e11', source: 'utm_split', sourceHandle: 'paid', target: 'score_paid' },
+      { id: 'e12', source: 'utm_split', sourceHandle: 'default', target: 'score_organic' },
+      { id: 'e13', source: 'score_paid', sourceHandle: 'high', target: 'act_tarpit' },
+      { id: 'e14', source: 'score_paid', sourceHandle: 'gray', target: 'act_quarantine' },
+      { id: 'e15', source: 'score_paid', sourceHandle: 'else', target: 'act_allow_human' },
+      { id: 'e16', source: 'act_tarpit', sourceHandle: 'next', target: 'act_shadowban' },
+      { id: 'e17', source: 'vel_organic_agent', sourceHandle: 'exceeded', target: 'ch_magic_link' },
+      { id: 'e18', source: 'vel_organic_agent', sourceHandle: 'ok', target: 'act_allow_human' },
+      { id: 'e19', source: 'score_organic', sourceHandle: 'high', target: 'act_shadowban' },
+      { id: 'e20', source: 'score_organic', sourceHandle: 'gray', target: 'ch_magic_link' },
+      { id: 'e21', source: 'score_organic', sourceHandle: 'else', target: 'vel_organic_agent' },
+    ],
+  },
+};
+
 function deepFreeze<T>(value: T): T {
   if (value !== null && typeof value === 'object' && !Object.isFrozen(value)) {
     Object.freeze(value);
@@ -580,12 +769,14 @@ deepFreeze(TILDA_LEAD_SHIELD_BLUEPRINT);
 deepFreeze(NEXTJS_B2B_FORM_BLUEPRINT);
 deepFreeze(MESSENGER_FUNNEL_GUARD_BLUEPRINT);
 deepFreeze(ANTI_BUKSY_QUIZ_BLUEPRINT);
+deepFreeze(GEO_AGENT_SAFE_BLUEPRINT);
 
 export const FLOW_BLUEPRINTS: ReadonlyArray<FlowBlueprintDefinition> = Object.freeze([
   TILDA_LEAD_SHIELD_BLUEPRINT,
   NEXTJS_B2B_FORM_BLUEPRINT,
   MESSENGER_FUNNEL_GUARD_BLUEPRINT,
   ANTI_BUKSY_QUIZ_BLUEPRINT,
+  GEO_AGENT_SAFE_BLUEPRINT,
 ]);
 
 export function getBlueprintById(

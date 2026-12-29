@@ -1,9 +1,11 @@
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import {
+  AGENT_CHANNELS,
   API_ERROR_CODES,
   API_REASON_DESCRIPTIONS,
   ASN_TYPES,
+  AgentChannelSchema,
   AsnTypeSchema,
   COVERAGE_GAPS,
   COVERAGE_GAP_PENALTIES,
@@ -21,9 +23,12 @@ import {
   STEPUP_PROVIDERS,
   STEPUP_REASON_CODES,
   SignalInputSchema,
+  StepUpProviderSchema,
   TRIGGER_TYPES,
   TriggerTypeSchema,
+  VERIFIED_AGENT_CATEGORIES,
   ZeroPiiHashesSchema,
+  type AgentChannel,
   type ControlPlaneStore,
   type CoverageGap,
   type DetectionEngine,
@@ -36,6 +41,7 @@ import {
   type SignalInput,
   type StepUpChallengeSpec,
   type TelemetryStore,
+  type VerifiedAgentInfo,
   type ZeroPiiHashes,
 } from '@frown-detector/shared-types';
 import {
@@ -62,9 +68,12 @@ import {
   type ExtendedFlowEngine,
 } from '@frown-detector/flow-engine';
 import {
+  AGENT_STEPUP_GENERIC_HINT,
   BASE64URL_RE,
   DEFAULT_STEPUP_POW_BITS,
   FORBIDDEN_PROTO_KEYS,
+  MAGIC_LINK_AGENT_HINT,
+  MAGIC_LINK_MAX_TOKEN_LEN,
   MAX_EVENT_CTX_ELAPSED_MS,
   MAX_EVENT_CTX_LEN,
   MAX_PROTO_CHECK_DEPTH,
@@ -83,7 +92,9 @@ import {
   createEdgeAuthPreHandler,
   getEdgeMetadata,
   getTransientIp,
+  type ParsedEdgeMetadata,
 } from '../edge-auth.js';
+import { WebBotAuthVerifier } from '../web-bot-auth.js';
 import {
   createApiKeyAuthPreHandler,
   getApiAuth,
@@ -107,6 +118,7 @@ export interface PublicRoutesDeps {
   detectionEngine: DetectionEngine;
   flowEngine: ExtendedFlowEngine;
   stepUpAdapters: StepUpAdapterRegistry;
+  webBotAuthVerifier?: WebBotAuthVerifier;
   audit: AuditLogger;
   now?: () => number;
 }
@@ -148,6 +160,7 @@ const VerifyBodySchema = z.object({
       utmCampaign: z.string().optional(),
       yclid: z.string().optional(),
       placement: z.string().optional(),
+      agentChannel: AgentChannelSchema.optional(),
     })
     .optional(),
   honeypotFilled: z.boolean().optional(),
@@ -300,11 +313,25 @@ function computeConfidenceFromGaps(gaps: readonly CoverageGap[]): number {
 
 const ResumeChallengeBodySchema = z.object({
   pendingToken: z.string().min(8).max(128),
-  provider: z
-    .enum(['pow', 'smartcaptcha', 'micro_ux', 'flashcall_sms', 'telegram_deeplink'])
-    .optional(),
+  provider: StepUpProviderSchema.optional(),
   providerResponse: z.record(z.unknown()).default({}),
 });
+
+const MagicLinkConfirmBodySchema = z.object({
+  token: z.string().min(16).max(MAGIC_LINK_MAX_TOKEN_LEN),
+});
+
+function isAgentAssistedChannel(
+  verifiedAgent: VerifiedAgentInfo | undefined,
+  agentChannel: AgentChannel | undefined
+): boolean {
+  return Boolean(
+    verifiedAgent?.verified &&
+      verifiedAgent.category === VERIFIED_AGENT_CATEGORIES.USER_ACTION_AGENT
+  ) ||
+    agentChannel === AGENT_CHANNELS.WEBMCP ||
+    agentChannel === AGENT_CHANNELS.MCP;
+}
 
 export function registerPublicRoutes(
   app: FastifyInstance,
@@ -318,9 +345,28 @@ export function registerPublicRoutes(
     detectionEngine,
     flowEngine,
     stepUpAdapters,
+    webBotAuthVerifier,
     audit,
   } = deps;
   const nowFn = deps.now ?? Date.now;
+
+  const resolveVerifiedAgent = async (
+    headers: Record<string, string | string[] | undefined>,
+    edge: ParsedEdgeMetadata,
+    allowedOrigins?: readonly string[]
+  ): Promise<VerifiedAgentInfo | undefined> => {
+    if (webBotAuthVerifier && WebBotAuthVerifier.hasSignatureHeaders(headers)) {
+      const wbaResult = await webBotAuthVerifier.verifyRequest(
+        headers,
+        hotState,
+        allowedOrigins ? { allowedOrigins } : undefined
+      );
+      if (wbaResult.verified && wbaResult.agent) {
+        return wbaResult.agent;
+      }
+    }
+    return edge.verifiedAgent;
+  };
 
   const edgeAuth = createEdgeAuthPreHandler(config, audit, nowFn);
   const pubKeyAuth = createApiKeyAuthPreHandler(controlPlane, audit, {
@@ -485,14 +531,27 @@ export function registerPublicRoutes(
       });
 
       const deviceId = identity.deviceId ?? generateDeviceId();
+      const expectedOrigins = auth.project.cnameHost
+        ? [...auth.project.allowedOrigins, `https://${auth.project.cnameHost}`]
+        : auth.project.allowedOrigins;
+      const verifiedAgent = await resolveVerifiedAgent(request.headers, edge, expectedOrigins);
+      const agentChannel = body.signals?.agentChannel;
+      const agentAssisted = isAgentAssistedChannel(verifiedAgent, agentChannel);
 
+      const { verifiedAgent: _edgeVerifiedAgentObj, verifiedAgentName: edgeVerifiedAgentName, ...edgeHeaderFields } = edge;
+      const { verifiedAgent: _untrustedBodyEdgeAgent, ...safeBodyEdge } = body.signals?.edge ?? {};
       const signalInput: SignalInput = {
         ...body.signals,
+        // Never trust caller-supplied verifiedAgent flags in request body
+        verifiedAgent,
+        ...(agentChannel ? { agentChannel } : {}),
         userAgent: body.signals?.userAgent ?? userAgent,
         triggerType: TRIGGER_TYPES.PAGE_LOAD,
         edge: {
-          ...edge,
-          ...body.signals?.edge,
+          ...safeBodyEdge,
+          // Signed Go ingress edge headers strictly override untrusted body.signals.edge fields
+          ...compactDefined(edgeHeaderFields),
+          ...(edgeVerifiedAgentName ? { verifiedAgent: edgeVerifiedAgentName } : {}),
         },
         pow: {
           ...body.signals?.pow,
@@ -555,6 +614,8 @@ export function registerPublicRoutes(
         reasonCodes: breakdown.reasonCodes,
         coverageGaps: breakdown.coverageGaps,
         needsStorageRepair: identity.needsRepair,
+        ...(verifiedAgent ? { verifiedAgent } : {}),
+        ...(agentAssisted ? { agentAssisted: true } : {}),
         clientDirectives: {
           metrikaVisitParams: {
             fd_did: deviceId,
@@ -579,8 +640,23 @@ export function registerPublicRoutes(
       }
       const body = parsed.data;
       const auth = getApiAuth(request)!;
+      const edge = getEdgeMetadata(request);
       const nowMs = nowFn();
       const nowIso = new Date(nowMs).toISOString();
+
+      // Resolve Layer 0 agent identity: prefer cryptographic RFC 9421 verification,
+      // then fall back to HMAC-signed Go edge X-FD-Verified-Agent* headers.
+      const expectedOrigins = auth.project.cnameHost
+        ? [...auth.project.allowedOrigins, `https://${auth.project.cnameHost}`]
+        : auth.project.allowedOrigins;
+      const verifiedAgent = await resolveVerifiedAgent(request.headers, edge, expectedOrigins);
+      const ctxAgentChannel = body.context?.agentChannel;
+      const sigAgentChannel = body.signals?.agentChannel;
+      const agentChannel =
+        sigAgentChannel === AGENT_CHANNELS.MCP || sigAgentChannel === AGENT_CHANNELS.WEBMCP
+          ? sigAgentChannel
+          : ctxAgentChannel ?? sigAgentChannel;
+      const agentAssisted = isAgentAssistedChannel(verifiedAgent, agentChannel);
 
       // STRICT live-key test-override protection
       const testOverride = resolveTestOverrides(request, auth, audit, body.testOptions);
@@ -606,6 +682,8 @@ export function registerPublicRoutes(
         nonEmptyStr(body.context?.utmMedium) ?? nonEmptyStr(decodedEventCtx?.utm?.medium);
       const effectiveUtmCampaign =
         nonEmptyStr(body.context?.utmCampaign) ?? nonEmptyStr(decodedEventCtx?.utm?.campaign);
+      const effectiveYclid =
+        nonEmptyStr(body.context?.yclid) ?? nonEmptyStr(decodedEventCtx?.yclid);
       const rawBodyObj =
         request.body && typeof request.body === 'object'
           ? (request.body as Record<string, unknown>)
@@ -705,6 +783,9 @@ export function registerPublicRoutes(
             clusterId,
             hashes,
             nowMs,
+            projectId: auth.project.id,
+            verifiedAgentName: verifiedAgent?.verified ? verifiedAgent.name : undefined,
+            agentAssisted,
           });
 
         const overrideAction = await lookupOverrideAction(
@@ -749,6 +830,9 @@ export function registerPublicRoutes(
 
         const signalInput: SignalInput = {
           ...body.signals,
+          // Never trust caller-supplied verifiedAgent flags in request body
+          verifiedAgent,
+          ...(agentChannel ? { agentChannel } : {}),
           userAgent: body.signals?.userAgent ?? userAgent,
           triggerType: effectiveTriggerType,
           // Never attribute S2S client-backend `edge` headers to the visitor.
@@ -938,6 +1022,7 @@ export function registerPublicRoutes(
             utmSource: effectiveUtmSource,
             utmMedium: effectiveUtmMedium,
             utmCampaign: effectiveUtmCampaign,
+            yclid: effectiveYclid,
             placement: body.context?.placement,
           },
           payloadIntegrity: {
@@ -945,6 +1030,9 @@ export function registerPublicRoutes(
           },
           payloadHashes: hashes,
           avgCpaRub: auth.project.avgCpaRub,
+          ...(verifiedAgent ? { verifiedAgent } : {}),
+          ...(agentAssisted ? { agentAssisted: true } : {}),
+          ...(agentChannel ? { agentChannel } : {}),
         };
 
         const pendingTokenCandidate = generatePendingToken();
@@ -1020,6 +1108,8 @@ export function registerPublicRoutes(
             payloadHashes: pendingHashes,
             ttlSec: flowResult.pendingStepUp.ttlSec,
             nowMs,
+            ...(agentAssisted ? { agentAssisted: true } : {}),
+            ...(verifiedAgent ? { verifiedAgent } : {}),
           });
 
           const uiPayload = await buildChallengeUiPayload({
@@ -1030,15 +1120,44 @@ export function registerPublicRoutes(
             pendingToken: state.pendingToken,
             provider: flowResult.pendingStepUp.provider,
             nodeConfig: flowResult.pendingStepUp.config,
+            projectId: auth.project.id,
+            nowMs,
+            ttlSec: flowResult.pendingStepUp.ttlSec,
             transientPhone,
           });
+
+          const isMagicLink = flowResult.pendingStepUp.provider === STEPUP_PROVIDERS.MAGIC_LINK;
+          const confirmationUrl =
+            typeof uiPayload.confirmationUrl === 'string'
+              ? uiPayload.confirmationUrl
+              : undefined;
+          const agentHint =
+            typeof uiPayload.agentHint === 'string'
+              ? uiPayload.agentHint
+              : agentAssisted
+                ? isMagicLink
+                  ? MAGIC_LINK_AGENT_HINT
+                  : AGENT_STEPUP_GENERIC_HINT
+                : undefined;
 
           challengeSpec = {
             pendingToken: state.pendingToken,
             provider: flowResult.pendingStepUp.provider,
             expiresAt: state.expiresAt,
             uiPayload,
+            ...(isMagicLink || agentAssisted
+              ? { confirmationChannel: flowResult.pendingStepUp.provider }
+              : {}),
+            ...(confirmationUrl ? { confirmationUrl } : {}),
+            ...(agentHint ? { agentHint } : {}),
           };
+        }
+
+        // Agent-Safe Pixel Hygiene Guard: NEVER fire conversion pixels or issue passTokens
+        // for verified bots/crawlers/agents or agent-assisted submissions.
+        if (verifiedAgent?.verified === true || agentAssisted) {
+          finalAllowPixel = false;
+          finalPassToken = undefined;
         }
 
         const latencyMs = Math.max(0, nowFn() - startMs);
@@ -1131,6 +1250,8 @@ export function registerPublicRoutes(
           ...(redisDown ? { degraded: true } : {}),
           flowVersion: activeFlow.version,
           executedNodeIds: flowResult.executedNodeIds,
+          ...(verifiedAgent ? { verifiedAgent } : {}),
+          ...(agentAssisted ? { agentAssisted: true } : {}),
         };
 
         return decision;
@@ -1187,16 +1308,26 @@ export function registerPublicRoutes(
       const expiresMs = Date.parse(state.expiresAt);
       const isExpired = Number.isFinite(expiresMs) && expiresMs < nowMs;
 
-      // Determine step-up provider & verify response using mockable adapters (only if not expired)
+      // Determine step-up provider STRICTLY from persisted flowNode.type (never allow caller
+      // body.provider to override or downgrade the required challenge node!).
       let verifiedOk = false;
       if (!isExpired) {
         const stepConfigs = await controlPlane.listStepUpConfigs(auth.tenant.id);
         const nodeType = flowNode?.type;
+        const nodeTypeToProvider: Partial<Record<string, string>> = {
+          [STEPUP_NODE_TYPE_MAP.SMARTCAPTCHA]: STEPUP_PROVIDERS.SMARTCAPTCHA,
+          [STEPUP_NODE_TYPE_MAP.FLASHCALL_SMS]: STEPUP_PROVIDERS.FLASHCALL_SMS,
+          [STEPUP_NODE_TYPE_MAP.MICRO_UX]: STEPUP_PROVIDERS.MICRO_UX,
+          [STEPUP_NODE_TYPE_MAP.MAGIC_LINK]: STEPUP_PROVIDERS.MAGIC_LINK,
+          [STEPUP_NODE_TYPE_MAP.POW]: STEPUP_PROVIDERS.POW,
+          [STEPUP_NODE_TYPE_MAP.TELEGRAM_DEEPLINK]: STEPUP_PROVIDERS.TELEGRAM_DEEPLINK,
+        };
+        const expectedProvider = nodeType ? nodeTypeToProvider[nodeType] : undefined;
+        const providerMatches =
+          expectedProvider !== undefined &&
+          (body.provider === undefined || body.provider === expectedProvider);
 
-        if (
-          nodeType === STEPUP_NODE_TYPE_MAP.SMARTCAPTCHA ||
-          body.provider === STEPUP_PROVIDERS.SMARTCAPTCHA
-        ) {
+        if (providerMatches && expectedProvider === STEPUP_PROVIDERS.SMARTCAPTCHA) {
           const scCfg = stepConfigs.find(
             (c) => c.provider === STEPUP_CONFIG_PROVIDERS.SMARTCAPTCHA && c.enabled
           );
@@ -1214,10 +1345,7 @@ export function registerPublicRoutes(
             config: scCfg?.configJson,
           });
           verifiedOk = res.ok;
-        } else if (
-          nodeType === STEPUP_NODE_TYPE_MAP.FLASHCALL_SMS ||
-          body.provider === STEPUP_PROVIDERS.FLASHCALL_SMS
-        ) {
+        } else if (providerMatches && expectedProvider === STEPUP_PROVIDERS.FLASHCALL_SMS) {
           const fcProvider =
             flowNode?.config?.provider === STEPUP_CONFIG_PROVIDERS.FLASHCALL_UCALLER ||
             flowNode?.config?.provider === STEPUP_CONFIG_PROVIDERS.SMS_RU
@@ -1239,19 +1367,22 @@ export function registerPublicRoutes(
             config: fcCfg?.configJson,
           });
           verifiedOk = res.ok;
-        } else if (
-          nodeType === STEPUP_NODE_TYPE_MAP.MICRO_UX ||
-          body.provider === STEPUP_PROVIDERS.MICRO_UX
-        ) {
+        } else if (providerMatches && expectedProvider === STEPUP_PROVIDERS.MICRO_UX) {
           const res = await stepUpAdapters.microUx.verify({
             payload: body.providerResponse,
             config: flowNode?.config,
           });
           verifiedOk = res.ok;
-        } else if (
-          nodeType === STEPUP_NODE_TYPE_MAP.POW ||
-          body.provider === STEPUP_PROVIDERS.POW
-        ) {
+        } else if (providerMatches && expectedProvider === STEPUP_PROVIDERS.MAGIC_LINK) {
+          const mlToken =
+            typeof body.providerResponse.token === 'string' ? body.providerResponse.token : '';
+          const verifiedMl = stepUpAdapters.magicLink.verifyToken(mlToken, nowMs);
+          verifiedOk = Boolean(
+            verifiedMl &&
+              verifiedMl.pendingToken === body.pendingToken &&
+              verifiedMl.projectId === auth.project.id
+          );
+        } else if (providerMatches && expectedProvider === STEPUP_PROVIDERS.POW) {
           const bits =
             typeof flowNode?.config?.bits === 'number'
               ? flowNode.config.bits
@@ -1278,6 +1409,10 @@ export function registerPublicRoutes(
         }
       }
 
+      const stateIsAgentAssisted = Boolean(
+        state.agentAssisted === true || state.verifiedAgent?.verified === true
+      );
+
       const emptyBreakdown: RiskBreakdown = {
         riskScore: verifiedOk ? STEPUP_RESUME_SCORES.PASSED : STEPUP_RESUME_SCORES.FAILED,
         confidence: 1,
@@ -1298,15 +1433,20 @@ export function registerPublicRoutes(
         breakdown: emptyBreakdown,
         payloadHashes: state.payloadHashes,
         avgCpaRub: auth.project.avgCpaRub,
+        ...(state.verifiedAgent ? { verifiedAgent: state.verifiedAgent } : {}),
+        ...(stateIsAgentAssisted ? { agentAssisted: true } : {}),
       };
 
       const evalRes = isExpired
         ? expirePendingState(flowEngine, graph, state, resumeCtx)
         : flowEngine.resume(graph, state, verifiedOk ? 'pass' : 'fail', resumeCtx);
 
+      const isMagicLinkNode = flowNode?.type === STEPUP_NODE_TYPE_MAP.MAGIC_LINK;
       const nowSec = Math.floor(nowMs / 1000);
+      const effectiveAllowPixel =
+        isMagicLinkNode || stateIsAgentAssisted ? false : evalRes.allowPixel;
       const passToken =
-        evalRes.allowPixel
+        effectiveAllowPixel
           ? evalRes.passToken ??
             signPassToken(config.passTokenSecret, {
               decisionId: state.decisionId,
@@ -1328,7 +1468,7 @@ export function registerPublicRoutes(
         triggerType: TRIGGER_TYPES.FORM_SUBMIT,
         flowVersionId: state.flowVersionId,
         isShadowEval: false,
-        result: evalRes,
+        result: { ...evalRes, allowPixel: effectiveAllowPixel },
         breakdown: emptyBreakdown,
         asn: edge.asn,
         asnType: edge.asnType,
@@ -1351,8 +1491,10 @@ export function registerPublicRoutes(
         confidence: emptyBreakdown.confidence,
         reasonCodes: emptyBreakdown.reasonCodes,
         coverageGaps: emptyBreakdown.coverageGaps,
-        allowPixel: evalRes.allowPixel,
+        allowPixel: effectiveAllowPixel,
         ...(passToken ? { passToken } : {}),
+        ...(state.verifiedAgent ? { verifiedAgent: state.verifiedAgent } : {}),
+        ...(stateIsAgentAssisted ? { agentAssisted: true } : {}),
         clientDirectives: evalRes.clientDirectives,
         executedNodeIds: evalRes.executedNodeIds,
       };
@@ -1360,6 +1502,165 @@ export function registerPublicRoutes(
       return decision;
     }
   );
+
+  // -------------------------------------------------------------------------
+  // GET / POST /v1/stepup/magic-link/confirm — OOB human confirmation for agent-assisted sessions
+  // Returns clean JSON only (zero HTML/XSS), atomic GETDEL consume, zero PII.
+  // -------------------------------------------------------------------------
+  const handleMagicLinkConfirm = async (
+    rawToken: string | undefined,
+    reply: { code: (status: number) => { send: (payload: unknown) => unknown } }
+  ) => {
+    const startMs = nowFn();
+    const nowMs = nowFn();
+    const nowIso = new Date(nowMs).toISOString();
+
+    if (
+      typeof rawToken !== 'string' ||
+      rawToken.length < 16 ||
+      rawToken.length > MAGIC_LINK_MAX_TOKEN_LEN
+    ) {
+      return reply.code(400).send({
+        ok: false,
+        error: API_ERROR_CODES.INVALID_MAGIC_LINK_TOKEN,
+        reason: API_REASON_DESCRIPTIONS.MAGIC_LINK_EXPIRED_OR_CONSUMED,
+      });
+    }
+
+    const tokenPayload = stepUpAdapters.magicLink.verifyToken(rawToken, nowMs);
+    if (!tokenPayload) {
+      return reply.code(400).send({
+        ok: false,
+        error: API_ERROR_CODES.INVALID_MAGIC_LINK_TOKEN,
+        reason: API_REASON_DESCRIPTIONS.MAGIC_LINK_EXPIRED_OR_CONSUMED,
+      });
+    }
+
+    const preview = await hotState.getPending(tokenPayload.pendingToken);
+    if (!preview) {
+      return reply.code(409).send({
+        ok: false,
+        error: API_ERROR_CODES.INVALID_MAGIC_LINK_TOKEN,
+        reason: API_REASON_DESCRIPTIONS.MAGIC_LINK_EXPIRED_OR_CONSUMED,
+      });
+    }
+    if (preview.projectId !== tokenPayload.projectId) {
+      return reply.code(403).send({
+        ok: false,
+        error: API_ERROR_CODES.FORBIDDEN,
+      });
+    }
+
+    // Atomic single-use GETDEL consume prevents concurrent replay races
+    const state = await hotState.consumePending(tokenPayload.pendingToken);
+    if (!state) {
+      return reply.code(409).send({
+        ok: false,
+        error: API_ERROR_CODES.INVALID_MAGIC_LINK_TOKEN,
+        reason: API_REASON_DESCRIPTIONS.MAGIC_LINK_EXPIRED_OR_CONSUMED,
+      });
+    }
+    if (state.projectId !== tokenPayload.projectId) {
+      return reply.code(403).send({
+        ok: false,
+        error: API_ERROR_CODES.FORBIDDEN,
+      });
+    }
+
+    const project = await controlPlane.getProject(state.projectId);
+    if (!project) {
+      return reply.code(404).send({
+        ok: false,
+        error: API_ERROR_CODES.PROJECT_NOT_FOUND,
+      });
+    }
+    const tenant = await controlPlane.getTenant(state.tenantId);
+    if (!tenant || tenant.status !== 'active') {
+      return reply.code(404).send({
+        ok: false,
+        error: API_ERROR_CODES.TENANT_NOT_FOUND,
+      });
+    }
+
+    const flowVersion = await controlPlane.getFlowVersion(state.flowVersionId);
+    const graph = flowVersion
+      ? flowVersion.graphJson
+      : (await loadActiveFlowBundle(controlPlane, project)).graph;
+
+    const expiresMs = Date.parse(state.expiresAt);
+    const isExpired = Number.isFinite(expiresMs) && expiresMs < nowMs;
+
+    const emptyBreakdown: RiskBreakdown = {
+      riskScore: isExpired ? STEPUP_RESUME_SCORES.FAILED : STEPUP_RESUME_SCORES.PASSED,
+      confidence: 1,
+      reasonCodes: isExpired ? [STEPUP_REASON_CODES.TIMEOUT] : [],
+      coverageGaps: [],
+      signals: [],
+    };
+
+    const resumeCtx = {
+      decisionId: state.decisionId,
+      deviceId: state.deviceId,
+      clusterId: state.clusterId,
+      flowVersionId: state.flowVersionId,
+      breakdown: emptyBreakdown,
+      payloadHashes: state.payloadHashes,
+      avgCpaRub: project.avgCpaRub,
+      ...(state.verifiedAgent ? { verifiedAgent: state.verifiedAgent } : {}),
+      agentAssisted: true,
+    };
+
+    const evalRes = isExpired
+      ? expirePendingState(flowEngine, graph, state, resumeCtx)
+      : flowEngine.resume(graph, state, 'pass', resumeCtx);
+
+    await recordZeroPiiTelemetry({
+      telemetry,
+      tenant,
+      project,
+      decisionId: state.decisionId,
+      deviceId: state.deviceId,
+      clusterId: state.clusterId,
+      triggerType: TRIGGER_TYPES.FORM_SUBMIT,
+      flowVersionId: state.flowVersionId,
+      isShadowEval: false,
+      // Magic-link confirms agent-assisted human intent; never fire ad conversion pixels
+      result: { ...evalRes, allowPixel: false },
+      breakdown: emptyBreakdown,
+      hashes: state.payloadHashes,
+      latencyMs: Math.max(0, nowFn() - startMs),
+      nowIso,
+    });
+
+    return reply.code(200).send({
+      ok: true,
+      confirmed: !isExpired,
+      status: isExpired ? 'expired' : 'confirmed',
+      decisionId: state.decisionId,
+      deviceId: state.deviceId,
+      verdict: evalRes.verdict,
+      allowPixel: false,
+      executedNodeIds: evalRes.executedNodeIds,
+    });
+  };
+
+  app.get('/v1/stepup/magic-link/confirm', async (request, reply) => {
+    const query = (request.query ?? {}) as { token?: unknown };
+    const token = typeof query.token === 'string' ? query.token : undefined;
+    return handleMagicLinkConfirm(token, reply);
+  });
+
+  app.post('/v1/stepup/magic-link/confirm', async (request, reply) => {
+    const parsed = MagicLinkConfirmBodySchema.safeParse(request.body);
+    if (!parsed.success) {
+      return reply.code(400).send({
+        ok: false,
+        error: API_ERROR_CODES.INVALID_MAGIC_LINK_TOKEN,
+        reason: API_REASON_DESCRIPTIONS.MAGIC_LINK_EXPIRED_OR_CONSUMED,
+      });
+    }
+    return handleMagicLinkConfirm(parsed.data.token, reply);
+  });
 
   // -------------------------------------------------------------------------
   // POST /v1/webhooks/telegram/:tenantSlug/:secret — Bot callback resume
@@ -1429,6 +1730,10 @@ export function registerPublicRoutes(
         signals: [],
       };
 
+      const previewIsAgent = Boolean(
+        preview.agentAssisted === true || preview.verifiedAgent?.verified === true
+      );
+
       const resumeResult = await resumePendingState(hotState, flowEngine, graph, {
         pendingToken: parsedStart.pendingToken,
         outcome: 'pass',
@@ -1441,6 +1746,8 @@ export function registerPublicRoutes(
           breakdown,
           payloadHashes: preview.payloadHashes,
           avgCpaRub: project.avgCpaRub,
+          ...(preview.verifiedAgent ? { verifiedAgent: preview.verifiedAgent } : {}),
+          ...(previewIsAgent ? { agentAssisted: true } : {}),
         },
       });
 
@@ -1452,6 +1759,14 @@ export function registerPublicRoutes(
         };
       }
 
+      const resumedIsAgent = Boolean(
+        resumeResult.state.agentAssisted === true ||
+          resumeResult.state.verifiedAgent?.verified === true
+      );
+      const effectiveTgAllowPixel = resumedIsAgent
+        ? false
+        : resumeResult.evaluation.allowPixel;
+
       await recordZeroPiiTelemetry({
         telemetry,
         tenant,
@@ -1462,7 +1777,7 @@ export function registerPublicRoutes(
         triggerType: TRIGGER_TYPES.FORM_SUBMIT,
         flowVersionId: resumeResult.state.flowVersionId,
         isShadowEval: false,
-        result: resumeResult.evaluation,
+        result: { ...resumeResult.evaluation, allowPixel: effectiveTgAllowPixel },
         breakdown,
         hashes: resumeResult.state.payloadHashes,
         latencyMs: Math.max(0, nowFn() - startMs),

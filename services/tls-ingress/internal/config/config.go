@@ -32,8 +32,11 @@ type Config struct {
 	TLSHandshakeTimeout time.Duration
 	UpstreamTimeout     time.Duration
 	ShutdownTimeout     time.Duration
-	MaxHeaderBytes      int
-	GeoMMDBPath         string
+	MaxHeaderBytes          int
+	GeoMMDBPath             string
+	VerifiedBotCIDRsPath    string
+	VerifiedBotEnableFCrDNS bool
+	VerifiedBotFCrDNSTimeout time.Duration
 }
 
 // LoadFromEnv parses and validates configuration from environment variables.
@@ -121,8 +124,11 @@ func Load(lookup func(string) (string, bool)) (*Config, error) {
 		TLSHandshakeTimeout: parseDuration(get("TLS_HANDSHAKE_TIMEOUT", "5s"), 5*time.Second, &errs, "TLS_HANDSHAKE_TIMEOUT"),
 		UpstreamTimeout:     parseDuration(get("UPSTREAM_TIMEOUT", "15s"), 15*time.Second, &errs, "UPSTREAM_TIMEOUT"),
 		ShutdownTimeout:     parseDuration(get("SHUTDOWN_TIMEOUT", "10s"), 10*time.Second, &errs, "SHUTDOWN_TIMEOUT"),
-		MaxHeaderBytes:      parseInt(get("MAX_HEADER_BYTES", "65536"), 65536, &errs, "MAX_HEADER_BYTES"),
-		GeoMMDBPath:         get("GEO_MMDB_PATH", ""),
+		MaxHeaderBytes:           parseInt(get("MAX_HEADER_BYTES", "65536"), 65536, &errs, "MAX_HEADER_BYTES"),
+		GeoMMDBPath:              get("GEO_MMDB_PATH", ""),
+		VerifiedBotCIDRsPath:     get("VERIFIED_BOT_CIDRS_PATH", ""),
+		VerifiedBotEnableFCrDNS:  parseBool(get("VERIFIED_BOT_ENABLE_FCRDNS", "true")),
+		VerifiedBotFCrDNSTimeout: parseDuration(get("VERIFIED_BOT_FCRDNS_TIMEOUT", "500ms"), 500*time.Millisecond, &errs, "VERIFIED_BOT_FCRDNS_TIMEOUT"),
 	}
 
 	if cfg.MaxHeaderBytes < 4096 || cfg.MaxHeaderBytes > 1048576 {

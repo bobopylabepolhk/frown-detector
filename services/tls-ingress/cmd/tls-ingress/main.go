@@ -10,6 +10,7 @@ import (
 	"frown-detector/tls-ingress/internal/asn"
 	"frown-detector/tls-ingress/internal/config"
 	"frown-detector/tls-ingress/internal/proxy"
+	"frown-detector/tls-ingress/internal/verifiedbot"
 )
 
 func main() {
@@ -33,7 +34,21 @@ func main() {
 		classifier = mmdb
 		logger.Info("geo_mmdb_loaded", "path", cfg.GeoMMDBPath)
 	}
+	vbVerifier := verifiedbot.New(verifiedbot.Options{
+		EnableFCrDNS:  cfg.VerifiedBotEnableFCrDNS,
+		FCrDNSTimeout: cfg.VerifiedBotFCrDNSTimeout,
+		CacheHMACKey:  []byte(cfg.DailyIPSalt),
+	})
+	if cfg.VerifiedBotCIDRsPath != "" {
+		if err := vbVerifier.LoadCIDRFile(cfg.VerifiedBotCIDRsPath); err != nil {
+			logger.Error("verified_bot_cidrs_load_failed", "path", cfg.VerifiedBotCIDRsPath, "error", err.Error())
+			os.Exit(1)
+		}
+		logger.Info("verified_bot_cidrs_loaded", "path", cfg.VerifiedBotCIDRsPath, "prefix_count", vbVerifier.CIDRPrefixCount())
+	}
+
 	srv := proxy.NewServer(cfg, classifier, logger)
+	srv.SetVerifiedBotVerifier(vbVerifier)
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
@@ -47,6 +62,7 @@ func main() {
 			"allowed_cname_count", len(cfg.AllowedCNAMEHosts),
 			"ech_enabled", false,
 			"pass_transient_ip", cfg.PassTransientIP,
+			"verified_bot_fcrdns", cfg.VerifiedBotEnableFCrDNS,
 		)
 		errCh <- srv.ListenAndServe(ctx)
 	}()

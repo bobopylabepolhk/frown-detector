@@ -1,4 +1,4 @@
-// Self-healing first-party storage across cookie + localStorage + IndexedDB (ADR-008).
+// Self-healing first-party storage across cookie + localStorage + IndexedDB (dual-tier zero-PII device identity).
 
 const DID_COOKIE = '_fd_did';
 const CLS_KEY = '_fd_cls';

@@ -66,6 +66,7 @@ export const StepUpProviderSchema = z.enum([
   'micro_ux',
   'flashcall_sms',
   'telegram_deeplink',
+  'magic_link',
 ]);
 export type StepUpProvider = z.infer<typeof StepUpProviderSchema>;
 
@@ -75,8 +76,47 @@ export const StepUpConfigProviderSchema = z.enum([
   'flashcall_ucaller',
   'sms_ru',
   'telegram_bot',
+  'magic_link',
 ]);
 export type StepUpConfigProvider = z.infer<typeof StepUpConfigProviderSchema>;
+
+export const VerifiedAgentCategorySchema = z.enum([
+  'search_crawler',
+  'geo_crawler',
+  'user_fetcher',
+  'user_action_agent',
+  'ad_verifier',
+]);
+export type VerifiedAgentCategory = z.infer<typeof VerifiedAgentCategorySchema>;
+
+export const VerifiedAgentMethodSchema = z.enum([
+  'web_bot_auth',
+  'fcrdns',
+  'cidr_feed',
+]);
+export type VerifiedAgentMethod = z.infer<typeof VerifiedAgentMethodSchema>;
+
+export const VerifiedAgentInfoSchema = z
+  .object({
+    verified: z.boolean(),
+    name: z.string(),
+    category: VerifiedAgentCategorySchema,
+    method: VerifiedAgentMethodSchema,
+  })
+  .strict()
+  .superRefine((val, ctx) => {
+    if (val.verified && val.name.trim().length === 0) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['name'],
+        message: 'Verified agent name must be non-empty when verified=true',
+      });
+    }
+  });
+export type VerifiedAgentInfo = z.infer<typeof VerifiedAgentInfoSchema>;
+
+export const AgentChannelSchema = z.enum(['browser', 'webmcp', 'mcp']);
+export type AgentChannel = z.infer<typeof AgentChannelSchema>;
 
 export const FlowVersionStatusSchema = z.enum([
   'draft',
@@ -116,6 +156,7 @@ export const BlueprintCategorySchema = z.enum([
   'b2b_nextjs',
   'messenger',
   'quiz_pii',
+  'geo_agent_safe',
 ]);
 export type BlueprintCategory = z.infer<typeof BlueprintCategorySchema>;
 
@@ -123,7 +164,7 @@ export const TenantStatusSchema = z.enum(['active', 'suspended', 'archived']);
 export type TenantStatus = z.infer<typeof TenantStatusSchema>;
 
 // ---------------------------------------------------------------------------
-// 5-Layer Signal Catalog (ADR-004, Spec 03)
+// 5-Layer Signal Catalog (Tiered Risk Escalation & Multi-Layer Scoring)
 // ---------------------------------------------------------------------------
 
 export const SignalIdSchema = z.enum([
@@ -269,6 +310,9 @@ export const EDGE_HEADER_NAMES = {
   geoCc: 'x-fd-geo-cc',
   geoRegion: 'x-fd-geo-region',
   transientIp: 'x-fd-transient-ip',
+  verifiedAgent: 'x-fd-verified-agent',
+  verifiedAgentCategory: 'x-fd-verified-agent-category',
+  verifiedAgentMethod: 'x-fd-verified-agent-method',
 } as const;
 
 export const EdgeIngressHeadersSchema = z.object({
@@ -289,6 +333,9 @@ export const EdgeIngressHeadersSchema = z.object({
   geoRegion: z.string().optional(),
   /** RAM-only, strictly never logged or persisted. */
   transientIp: z.string().optional(),
+  verifiedAgent: z.string().optional(),
+  verifiedAgentCategory: VerifiedAgentCategorySchema.optional(),
+  verifiedAgentMethod: VerifiedAgentMethodSchema.optional(),
 });
 export type EdgeIngressHeaders = z.infer<typeof EdgeIngressHeadersSchema>;
 
@@ -308,10 +355,13 @@ export interface EdgeIngressSigningInput {
   asnType?: string;
   geoCc?: string;
   geoRegion?: string;
+  verifiedAgent?: string;
+  verifiedAgentCategory?: string;
+  verifiedAgentMethod?: string;
 }
 
 // ---------------------------------------------------------------------------
-// Zero-PII Hash Bundle (ADR-008)
+// Zero-PII Hash Bundle (Strict Zero-PII Pass-Through / 152-FZ)
 // ---------------------------------------------------------------------------
 
 export const ZeroPiiHashesSchema = z.object({
@@ -358,6 +408,8 @@ export type PointerSample = z.infer<typeof PointerSampleSchema>;
 export const SignalInputSchema = z.object({
   userAgent: z.string().optional(),
   triggerType: TriggerTypeSchema.default('form_submit'),
+  verifiedAgent: VerifiedAgentInfoSchema.optional(),
+  agentChannel: AgentChannelSchema.optional(),
   edge: EdgeIngressHeadersSchema.partial().optional(),
   browser: z
     .object({
@@ -488,6 +540,9 @@ export const StepUpChallengeSpecSchema = z.object({
   provider: StepUpProviderSchema,
   expiresAt: z.string(),
   uiPayload: z.record(z.unknown()),
+  agentHint: z.string().optional(),
+  confirmationChannel: StepUpProviderSchema.optional(),
+  confirmationUrl: z.string().optional(),
 });
 export type StepUpChallengeSpec = z.infer<typeof StepUpChallengeSpecSchema>;
 
@@ -517,6 +572,8 @@ export const FrownDecisionSchema = z.object({
   degraded: z.boolean().optional(),
   flowVersion: z.number().int().optional(),
   executedNodeIds: z.array(z.string()).optional(),
+  verifiedAgent: VerifiedAgentInfoSchema.optional(),
+  agentAssisted: z.boolean().optional(),
 });
 export type FrownDecision = z.infer<typeof FrownDecisionSchema>;
 
@@ -539,6 +596,9 @@ export const OutboundWebhookPayloadSchema = z.object({
     allow_pixel: z.boolean(),
     flow_version: z.number().int(),
     admin_inspect_url: z.string(),
+    agent_assisted: z.boolean().optional(),
+    verified_agent_name: z.string().optional(),
+    verified_agent_category: VerifiedAgentCategorySchema.optional(),
   }),
   lead: z.object({
     form_name: z.string().optional(),

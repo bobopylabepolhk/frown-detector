@@ -31,9 +31,12 @@ const (
 	HeaderIPSubnetHMAC = "X-FD-IP-SUBNET-HMAC"
 	HeaderASN          = "X-FD-ASN"
 	HeaderASNType      = "X-FD-ASN-TYPE"
-	HeaderGeoCC        = "X-FD-GEO-CC"
-	HeaderGeoRegion    = "X-FD-GEO-REGION"
-	HeaderTransientIP  = "X-FD-Transient-IP"
+	HeaderGeoCC                 = "X-FD-GEO-CC"
+	HeaderGeoRegion             = "X-FD-GEO-REGION"
+	HeaderVerifiedAgent         = "X-FD-Verified-Agent"
+	HeaderVerifiedAgentCategory = "X-FD-Verified-Agent-Category"
+	HeaderVerifiedAgentMethod   = "X-FD-Verified-Agent-Method"
+	HeaderTransientIP           = "X-FD-Transient-IP"
 )
 
 // CanonicalHeaderKeys lists the exact sorted lowercase header keys covered by X-FD-Edge-Sig.
@@ -52,44 +55,53 @@ var CanonicalHeaderKeys = []string{
 	"x-fd-tcp-rtt-us",
 	"x-fd-tcp-ttl",
 	"x-fd-tls-rtt-us",
+	"x-fd-verified-agent",
+	"x-fd-verified-agent-category",
+	"x-fd-verified-agent-method",
 }
 
 // reservedExactHeaders are unconditionally stripped from untrusted client requests.
 var reservedExactHeaders = map[string]struct{}{
-	"x-fd-ja4":            {},
-	"x-fd-ja4h":           {},
-	"x-fd-h2":             {},
-	"x-fd-ja4t":           {},
-	"x-fd-tcp-ttl":        {},
-	"x-fd-tcp-rtt-us":     {},
-	"x-fd-tls-rtt-us":     {},
-	"x-fd-ip-hmac":        {},
-	"x-fd-ip-subnet-hmac": {},
-	"x-fd-asn":            {},
-	"x-fd-asn-type":       {},
-	"x-fd-geo-cc":         {},
-	"x-fd-geo-region":     {},
-	"x-fd-transient-ip":   {},
+	"x-fd-ja4":                     {},
+	"x-fd-ja4h":                    {},
+	"x-fd-h2":                      {},
+	"x-fd-ja4t":                    {},
+	"x-fd-tcp-ttl":                 {},
+	"x-fd-tcp-rtt-us":              {},
+	"x-fd-tls-rtt-us":              {},
+	"x-fd-ip-hmac":                 {},
+	"x-fd-ip-subnet-hmac":          {},
+	"x-fd-asn":                     {},
+	"x-fd-asn-type":                {},
+	"x-fd-geo-cc":                  {},
+	"x-fd-geo-region":              {},
+	"x-fd-verified-agent":          {},
+	"x-fd-verified-agent-category": {},
+	"x-fd-verified-agent-method":   {},
+	"x-fd-transient-ip":            {},
 }
 
 // Metadata contains ingress-captured transport signals to be signed and forwarded upstream.
 type Metadata struct {
-	ClientIP    net.IP
-	JA4         string
-	JA4H        string
-	H2          string
-	JA4T        string
-	TCPTTL      uint8
-	HasTCPTTL   bool
-	TCPRTTUS    uint32
-	HasTCPRTTUS bool
-	TLSRTTUS    uint32
-	HasTLSRTTUS bool
-	ASN         uint32
-	ASNType     string
-	GeoCC       string
-	GeoRegion   string
-	Timestamp   time.Time
+	ClientIP              net.IP
+	JA4                   string
+	JA4H                  string
+	H2                    string
+	JA4T                  string
+	TCPTTL                uint8
+	HasTCPTTL             bool
+	TCPRTTUS              uint32
+	HasTCPRTTUS           bool
+	TLSRTTUS              uint32
+	HasTLSRTTUS           bool
+	ASN                   uint32
+	ASNType               string
+	GeoCC                 string
+	GeoRegion             string
+	VerifiedAgent         string
+	VerifiedAgentCategory string
+	VerifiedAgentMethod   string
+	Timestamp             time.Time
 }
 
 // Signer strips spoofed client headers, computes privacy-preserving IP/subnet HMACs,
@@ -194,6 +206,9 @@ func (s *Signer) Apply(h http.Header, m Metadata) {
 	setIfNonEmpty(HeaderASNType, m.ASNType)
 	setIfNonEmpty(HeaderGeoCC, m.GeoCC)
 	setIfNonEmpty(HeaderGeoRegion, m.GeoRegion)
+	setIfNonEmpty(HeaderVerifiedAgent, m.VerifiedAgent)
+	setIfNonEmpty(HeaderVerifiedAgentCategory, m.VerifiedAgentCategory)
+	setIfNonEmpty(HeaderVerifiedAgentMethod, m.VerifiedAgentMethod)
 
 	canonical := BuildCanonicalString(h)
 	h.Set(HeaderEdgeSig, s.signCanonical(canonical))
@@ -337,9 +352,16 @@ func getHeaderCaseInsensitive(h http.Header, lowerKey string) string {
 }
 
 func sanitizeHeaderValue(v string) string {
-	v = strings.ReplaceAll(v, "\r", "")
-	v = strings.ReplaceAll(v, "\n", "")
-	// Trim Unicode whitespace plus U+FEFF (BOM) to match ECMAScript String.prototype.trim().
+	// Strip CR/LF and Unicode line-break controls (U+0085 NEL, U+2028 LS, U+2029 PS),
+	// then trim Unicode whitespace plus U+FEFF (BOM) to match TS buildCanonicalEdgeSigningString byte-for-byte.
+	v = strings.Map(func(r rune) rune {
+		switch r {
+		case '\r', '\n', '\u0085', '\u2028', '\u2029':
+			return -1
+		default:
+			return r
+		}
+	}, v)
 	return strings.TrimFunc(v, func(r rune) bool {
 		return unicode.IsSpace(r) || r == '\ufeff'
 	})

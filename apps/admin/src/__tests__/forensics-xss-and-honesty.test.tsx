@@ -366,4 +366,79 @@ describe('Forensics Inspector XSS Security & Honesty', () => {
     await new Promise((r) => setTimeout(r, 30));
     expect(screen.getByText('Matching Decisions (1)')).toBeInTheDocument();
   });
+
+  it('renders verifiedAgent badge and agentAssisted indicator safely as plain text with XSS neutralization', async () => {
+    const xssPayload = '<img src=x onerror=alert(99)>';
+    const base = createMockAdminApi();
+    const session = await base.getSessionContext();
+    const list = await base.searchForensics('');
+    const baseDetail = await base.getForensicsDetail(list[0].decisionId);
+
+    const agentDecision = {
+      ...baseDetail!.decision,
+      verifiedAgent: {
+        verified: true,
+        name: `ChatGPT-Agent ${xssPayload}`,
+        category: 'user_action_agent',
+        method: 'web_bot_auth',
+      },
+      agentAssisted: true,
+    } as DecisionRecord;
+
+    const api: AdminApiClient = {
+      ...base,
+      searchForensics: async () => [agentDecision],
+      getForensicsDetail: async () => ({
+        ...baseDetail!,
+        decision: agentDecision,
+      }),
+    };
+
+    const { container } = render(
+      <AdminProvider apiClient={api} initialSession={session}>
+        <ForensicsInspector />
+      </AdminProvider>
+    );
+
+    const badge = await screen.findByTestId('verified-agent-badge');
+    expect(badge).toHaveTextContent(`ChatGPT-Agent ${xssPayload}`);
+    expect(badge).toHaveTextContent('user_action_agent');
+    expect(badge).toHaveTextContent('web_bot_auth');
+    expect(screen.getByTestId('agent-assisted-badge')).toHaveTextContent('Agent-Assisted');
+    expect(container.querySelectorAll('img')).toHaveLength(0);
+    expect(container.querySelectorAll('script')).toHaveLength(0);
+  });
+
+  it('handles missing or partial verifiedAgent fields gracefully without crashing', async () => {
+    const base = createMockAdminApi();
+    const session = await base.getSessionContext();
+    const list = await base.searchForensics('');
+    const baseDetail = await base.getForensicsDetail(list[0].decisionId);
+
+    const partialAgentDecision = {
+      ...baseDetail!.decision,
+      verifiedAgent: { verified: false },
+      agentAssisted: false,
+    } as unknown as DecisionRecord;
+
+    const api: AdminApiClient = {
+      ...base,
+      searchForensics: async () => [partialAgentDecision],
+      getForensicsDetail: async () => ({
+        ...baseDetail!,
+        decision: partialAgentDecision,
+      }),
+    };
+
+    render(
+      <AdminProvider apiClient={api} initialSession={session}>
+        <ForensicsInspector />
+      </AdminProvider>
+    );
+
+    const badge = await screen.findByTestId('verified-agent-badge');
+    expect(badge).toHaveTextContent('Unverified Agent');
+    expect(badge).toHaveTextContent('unknown');
+    expect(screen.queryByTestId('agent-assisted-badge')).not.toBeInTheDocument();
+  });
 });

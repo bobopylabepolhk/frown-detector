@@ -1,7 +1,8 @@
-import type {
-  CoverageGap,
-  SignalEvaluation,
-  SignalInput,
+import {
+  ASN_TYPES,
+  type CoverageGap,
+  type SignalEvaluation,
+  type SignalInput,
 } from '@frown-detector/shared-types';
 import type { LayerEvaluationContext, LayerEvaluationResult } from '../types.js';
 import {
@@ -387,14 +388,24 @@ export function evaluateLayer1Network(
         : undefined,
   });
 
-  // 5. NET_ASN_DATACENTER
-  const isDatacenter = edge?.asnType === 'datacenter';
+  // 5. NET_ASN_DATACENTER (skip penalty for cryptographically verified Layer 0 agents)
+  const isDatacenter = edge?.asnType === ASN_TYPES.DATACENTER;
+  const isVerifiedAgent = input.verifiedAgent?.verified === true;
+  const penalizeDatacenter = isDatacenter && !isVerifiedAgent;
   signals.push({
     signalId: 'NET_ASN_DATACENTER',
     layer: 1,
-    triggered: isDatacenter,
-    scoreDelta: isDatacenter ? ctx.weights.NET_ASN_DATACENTER : 0,
-    evidence: isDatacenter ? { asnType: 'datacenter', ...(isFiniteNumber(edge?.asn) ? { asn: edge.asn } : {}) } : undefined,
+    triggered: penalizeDatacenter,
+    scoreDelta: penalizeDatacenter ? ctx.weights.NET_ASN_DATACENTER : 0,
+    evidence: isDatacenter
+      ? {
+          asnType: ASN_TYPES.DATACENTER,
+          ...(isFiniteNumber(edge?.asn) ? { asn: edge.asn } : {}),
+          ...(isVerifiedAgent
+            ? { verifiedAgent: true, skippedForVerifiedAgent: true }
+            : {}),
+        }
+      : undefined,
   });
 
   // 6. NET_RTT_PROXY_DELTA (split-TCP proxy relay; higher threshold on mobile_cgnat)

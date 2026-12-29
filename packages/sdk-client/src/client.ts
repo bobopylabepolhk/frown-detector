@@ -230,8 +230,16 @@ export function initFrownDetector(config: FrownClientConfig): FrownClientInstanc
     };
   };
 
-  // Auto-inject honeypots if requested
+  const honeypotDisabled = config.disableHoneypot === true || config.honeypot?.enabled === false;
+  if (honeypotDisabled && typeof console !== 'undefined' && typeof console.warn === 'function') {
+    console.warn(
+      '[frown-detector] Honeypot creation is disabled: this removes the naive HTML-spam trap (DEC_HONEYPOT_FILLED). Leaving hardened honeypots on raw DOM forms risks tripping unverified agents unless routed via WebMCP/MCP or a custom Flow Builder policy.'
+    );
+  }
+
+  // Auto-inject honeypots if requested and not explicitly disabled
   if (
+    !honeypotDisabled &&
     config.honeypot?.enabled &&
     config.honeypot.autoInjectForms &&
     typeof document !== 'undefined'
@@ -308,8 +316,10 @@ export function initFrownDetector(config: FrownClientConfig): FrownClientInstanc
     formEl: HTMLFormElement,
     options?: MountHoneypotOptions
   ): HoneypotHandle | null => {
+    if (honeypotDisabled) return null;
     const handle = mountFormHoneypot(formEl, {
       hiddenLinkTrap: options?.hiddenLinkTrap ?? config.honeypot?.hiddenLinkTrap,
+      onlyOnPaidAttribution: options?.onlyOnPaidAttribution,
       onTriggered: options?.onTriggered,
     });
     if (handle && !honeypots.includes(handle)) honeypots.push(handle);

@@ -49,8 +49,18 @@ export function FrownProvider({ config, children }: FrownProviderProps) {
   const instanceRef = useRef<FrownClientInstance | null>(null);
   const [ready, setReady] = useState(false);
 
+  const hiddenLinkTrap = config.honeypot?.hiddenLinkTrap;
+  const hiddenLinkTrapKey =
+    typeof hiddenLinkTrap === 'object' && hiddenLinkTrap !== null
+      ? `${hiddenLinkTrap.enabled ?? ''}|${hiddenLinkTrap.onlyOnPaidAttribution ?? ''}|${hiddenLinkTrap.text ?? ''}`
+      : String(hiddenLinkTrap ?? '');
+
   useEffect(() => {
-    const inst = initFrownDetector(config);
+    const inst = initFrownDetector({
+      ...config,
+      disableHoneypot: config.disableHoneypot,
+      honeypot: config.honeypot,
+    });
     instanceRef.current = inst;
     setReady(true);
     return () => {
@@ -60,9 +70,16 @@ export function FrownProvider({ config, children }: FrownProviderProps) {
       }
       setReady(false);
     };
-    // Re-init only when identity config changes (publicKey / endpoint).
+    // Re-init only when identity or honeypot-toggle config changes.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [config.publicKey, config.endpoint]);
+  }, [
+    config.publicKey,
+    config.endpoint,
+    config.disableHoneypot,
+    config.honeypot?.enabled,
+    config.honeypot?.autoInjectForms,
+    hiddenLinkTrapKey,
+  ]);
 
   const value = useMemo<FrownContextValue>(
     () => ({

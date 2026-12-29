@@ -1,4 +1,6 @@
 import { afterEach, describe, expect, it } from 'vitest';
+import type { FlowGraphDocument } from '@frown-detector/shared-types';
+import { computeCompiledHash } from '@frown-detector/flow-engine';
 import {
   generateDeviceId,
   generatePendingToken,
@@ -373,12 +375,69 @@ describe('Inbound/Outbound Webhook Gateway, Replay Races & Session Hijacking', (
         },
       },
     });
+    const microGraph: FlowGraphDocument = {
+      schemaVersion: '1.0',
+      flowId: 'flow-c03-micro',
+      version: 1,
+      name: 'C-03 Micro UX Flow',
+      entryNodeId: 'trig',
+      maxSteps: 10,
+      nodes: [
+        { id: 'trig', type: 'on_form_submit', label: 'Submit', position: { x: 0, y: 0 }, config: {} },
+        {
+          id: 'ch_micro',
+          type: 'challenge_micro_ux',
+          label: 'Micro UX',
+          position: { x: 200, y: 0 },
+          config: { provider: 'micro_ux', ttlSec: 600 },
+        },
+        {
+          id: 'allow',
+          type: 'allow_and_gate_pixel',
+          label: 'Allow',
+          position: { x: 400, y: -60 },
+          config: { passTokenTtlSec: 300 },
+        },
+        {
+          id: 'quarantine',
+          type: 'quarantine_crm',
+          label: 'Quarantine',
+          position: { x: 400, y: 60 },
+          config: { crmStage: 'quarantine', countSavedRub: false },
+        },
+      ],
+      edges: [
+        { id: 'e1', source: 'trig', sourceHandle: 'next', target: 'ch_micro' },
+        { id: 'e2', source: 'ch_micro', sourceHandle: 'pass', target: 'allow' },
+        { id: 'e3', source: 'ch_micro', sourceHandle: 'fail', target: 'quarantine' },
+        { id: 'e4', source: 'ch_micro', sourceHandle: 'timeout', target: 'quarantine' },
+      ],
+    };
+    await fx.controlPlane.upsertFlow({
+      id: microGraph.flowId,
+      projectId: fx.projectA1.id,
+      name: microGraph.name,
+      blueprintId: null,
+      createdAt: new Date(fx.nowMs()).toISOString(),
+    });
+    const fv = await fx.controlPlane.upsertFlowVersion({
+      id: 'fv-c03-micro-v1',
+      flowId: microGraph.flowId,
+      version: 1,
+      status: 'published',
+      graphJson: microGraph,
+      compiledHash: computeCompiledHash(microGraph),
+      createdBy: null,
+      publishedAt: new Date(fx.nowMs()).toISOString(),
+      createdAt: new Date(fx.nowMs()).toISOString(),
+    });
+
     const pendingToken = generatePendingToken();
     await fx.hotState.setPending({
       pendingToken,
       projectId: fx.projectA1.id,
       tenantId: fx.tenantA1.id,
-      flowVersionId: 'default_project-a1',
+      flowVersionId: fv.id,
       nodeId: 'ch_micro',
       deviceId: generateDeviceId(),
       clusterId: 'fd_cls_0123456789abcdef',

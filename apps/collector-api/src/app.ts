@@ -28,6 +28,7 @@ import {
 import { registerPublicRoutes } from './routes/public.js';
 import { registerInboundWebhookRoutes } from './routes/inbound-webhook.js';
 import { registerAdminRoutes } from './routes/admin.js';
+import { WebBotAuthVerifier } from './web-bot-auth.js';
 
 export interface AppDependencies {
   config: CollectorConfig;
@@ -37,6 +38,7 @@ export interface AppDependencies {
   detectionEngine?: DetectionEngine;
   flowEngine?: ExtendedFlowEngine;
   stepUpAdapters?: Partial<StepUpAdapterRegistry>;
+  webBotAuthVerifier?: WebBotAuthVerifier;
   fetchImpl?: FetchLike;
   onAuditEvent?: AuditSink;
   loggerInstance?: FastifyBaseLogger;
@@ -76,13 +78,28 @@ export async function createApp(deps: AppDependencies): Promise<FastifyInstance>
       passTokenSecret: config.passTokenSecret,
     });
 
-  const defaultAdapters = createDefaultStepUpAdapters(deps.fetchImpl);
+  const defaultAdapters = createDefaultStepUpAdapters(
+    deps.fetchImpl,
+    config.magicLinkTokenSecret
+  );
   const stepUpAdapters: StepUpAdapterRegistry = {
     smartcaptcha: deps.stepUpAdapters?.smartcaptcha ?? defaultAdapters.smartcaptcha,
     flashcall: deps.stepUpAdapters?.flashcall ?? defaultAdapters.flashcall,
     telegram: deps.stepUpAdapters?.telegram ?? defaultAdapters.telegram,
     microUx: deps.stepUpAdapters?.microUx ?? defaultAdapters.microUx,
+    magicLink: deps.stepUpAdapters?.magicLink ?? defaultAdapters.magicLink,
   };
+
+  const webBotAuthVerifier =
+    deps.webBotAuthVerifier ??
+    new WebBotAuthVerifier({
+      enabled: config.webBotAuthEnabled,
+      allowlist: config.webBotAuthAllowlist,
+      staticJwks: config.webBotAuthStaticJwks,
+      allowLiveJwksFetch: config.webBotAuthAllowLiveJwksFetch,
+      fetchImpl: deps.fetchImpl,
+      now: deps.now,
+    });
 
   const adminAllowedOrigins = new Set<string>();
   try {
@@ -124,6 +141,12 @@ export async function createApp(deps: AppDependencies): Promise<FastifyInstance>
             'X-FD-Event-Ctx',
             'X-FD-Test-Verdict',
             'X-FD-Test-Score',
+            'Signature',
+            'Signature-Input',
+            'Signature-Agent',
+            'X-FD-Orig-Authority',
+            'X-FD-Orig-Method',
+            'X-FD-Orig-Path',
           ],
           exposedHeaders: ['X-FD-Decision-Id'],
         });
@@ -175,6 +198,7 @@ export async function createApp(deps: AppDependencies): Promise<FastifyInstance>
       detectionEngine,
       flowEngine,
       stepUpAdapters,
+      webBotAuthVerifier,
       audit,
       now: deps.now,
     });
@@ -189,6 +213,7 @@ export async function createApp(deps: AppDependencies): Promise<FastifyInstance>
       telemetry,
       detectionEngine,
       flowEngine,
+      webBotAuthVerifier,
       audit,
       fetchImpl: deps.fetchImpl,
       now: deps.now,

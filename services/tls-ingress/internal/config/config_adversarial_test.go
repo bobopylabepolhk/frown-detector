@@ -94,6 +94,43 @@ func TestConfigLoad_ValidationAndSecrets(t *testing.T) {
 	if cfg.IsAllowedHost("attacker.invalid") {
 		t.Log("NOTE: empty ALLOWED_CNAME_HOSTS permits arbitrary Host headers (documented dev fallback, risky if unset in prod)")
 	}
+
+	// Layer 0 verified bot / agent defaults (FCrDNS & CIDR feeds)
+	if !cfg.VerifiedBotEnableFCrDNS {
+		t.Error("expected VERIFIED_BOT_ENABLE_FCRDNS to default to true")
+	}
+	if cfg.VerifiedBotFCrDNSTimeout <= 0 {
+		t.Errorf("expected positive VERIFIED_BOT_FCRDNS_TIMEOUT default, got %v", cfg.VerifiedBotFCrDNSTimeout)
+	}
+	if cfg.VerifiedBotCIDRsPath != "" {
+		t.Errorf("expected empty VERIFIED_BOT_CIDRS_PATH default, got %q", cfg.VerifiedBotCIDRsPath)
+	}
+
+	// Explicit verified bot overrides
+	vbEnv := cloneMap(baseEnv)
+	vbEnv["VERIFIED_BOT_ENABLE_FCRDNS"] = "false"
+	vbEnv["VERIFIED_BOT_FCRDNS_TIMEOUT"] = "250ms"
+	vbEnv["VERIFIED_BOT_CIDRS_PATH"] = "/etc/fd/verified-bots.json"
+	vbCfg, err := Load(lookup(vbEnv))
+	if err != nil {
+		t.Fatalf("unexpected error loading verified bot env: %v", err)
+	}
+	if vbCfg.VerifiedBotEnableFCrDNS {
+		t.Error("expected VERIFIED_BOT_ENABLE_FCRDNS=false to disable FCrDNS")
+	}
+	if vbCfg.VerifiedBotFCrDNSTimeout.Milliseconds() != 250 {
+		t.Errorf("expected 250ms timeout, got %v", vbCfg.VerifiedBotFCrDNSTimeout)
+	}
+	if vbCfg.VerifiedBotCIDRsPath != "/etc/fd/verified-bots.json" {
+		t.Errorf("unexpected VerifiedBotCIDRsPath: %q", vbCfg.VerifiedBotCIDRsPath)
+	}
+
+	// Invalid verified bot timeout rejected
+	bad = cloneMap(baseEnv)
+	bad["VERIFIED_BOT_FCRDNS_TIMEOUT"] = "-5s"
+	if _, err := Load(lookup(bad)); err == nil {
+		t.Error("expected error for negative VERIFIED_BOT_FCRDNS_TIMEOUT")
+	}
 }
 
 func cloneMap(src map[string]string) map[string]string {

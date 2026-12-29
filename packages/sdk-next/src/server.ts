@@ -1,9 +1,20 @@
 import {
+  createAgentLeadMcpHandler,
+  formatAgentChallengeResponse,
   verifyRequest,
+  type AgentChallengeResponseBody,
+  type AgentLeadMcpHandlerOptions,
   type FrownDecision,
   type HeaderMapLike,
   type VerifyRequestOptions,
 } from '@frown-detector/sdk-server';
+
+export {
+  createAgentLeadMcpHandler,
+  formatAgentChallengeResponse,
+  type AgentChallengeResponseBody,
+  type AgentLeadMcpHandlerOptions,
+};
 
 export interface WithFrownContext<TParams = Record<string, string | string[]>> {
   params?: TParams;
@@ -72,14 +83,7 @@ export function withFrownDetector<TParams = Record<string, string | string[]>>(
 
       if (decision.verdict === 'challenge') {
         if (options.onIntercept) return options.onIntercept(decision, request);
-        return Response.json(
-          {
-            ok: false,
-            status: 'challenge_required',
-            challenge: decision.challenge,
-          },
-          { status: 202 }
-        );
+        return Response.json(formatAgentChallengeResponse(decision), { status: 202 });
       }
     }
 

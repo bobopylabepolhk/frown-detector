@@ -69,10 +69,12 @@ export interface FrownClientConfig {
     response?: FrownFetchResponseInterceptor[];
   };
   honeypot?: {
-    enabled: boolean;
+    enabled?: boolean;
     autoInjectForms?: boolean;
-    hiddenLinkTrap?: boolean;
+    hiddenLinkTrap?: boolean | HiddenLinkTrapConfig;
   };
+  /** Convenience shorthand disabling honeypot injection (equivalent to `honeypot: { enabled: false }`). */
+  disableHoneypot?: boolean;
   pixelGate?: {
     enabled: boolean;
     yandexCounterId?: number;
@@ -174,8 +176,18 @@ export interface HoneypotHandle {
   destroy(): void;
 }
 
+export interface HiddenLinkTrapConfig {
+  enabled?: boolean;
+  /** Default `true` — only mount trap anchor when URL has `yclid`, `gclid`, or `utm_medium` in `['rsya', 'cpc', 'yan']`. */
+  onlyOnPaidAttribution?: boolean;
+  /** Optional non-CTA text override (defaults to empty string inside `hidden`+`inert`+`display:none` wrapper). */
+  text?: string;
+}
+
 export interface MountHoneypotOptions {
-  hiddenLinkTrap?: boolean;
+  hiddenLinkTrap?: boolean | HiddenLinkTrapConfig;
+  /** Default `true` — only mount hidden link trap when URL query carries paid ad attribution. */
+  onlyOnPaidAttribution?: boolean;
   onTriggered?: (kind: 'input' | 'link_trap') => void;
 }
 

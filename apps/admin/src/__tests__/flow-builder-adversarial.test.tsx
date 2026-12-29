@@ -5,8 +5,11 @@ import { ALL_FLOW_NODE_TYPES, type FlowGraphDocument, type FlowNode } from '@fro
 import { FLOW_BLUEPRINTS, cloneBlueprintToFlow } from '@frown-detector/flow-engine/blueprints';
 import { validateFlow } from '@frown-detector/flow-engine/validator';
 import {
+  ADMIN_FLOW_BLUEPRINTS,
   FLOW_NODE_CATALOG,
+  GEO_AGENT_SAFE_BLUEPRINT,
   PALETTE_GROUPS,
+  VELOCITY_GATE_DIMENSIONS,
   safeParseFlowJson,
   validateFlowBrowserSafe,
 } from '@/lib/flow-catalog';
@@ -33,23 +36,65 @@ function makeValidMinimalGraph(): FlowGraphDocument {
 }
 
 describe('Flow Catalog & Blueprint Deep-Clone Isolation', () => {
-  it('PALETTE_GROUPS covers all 25 canonical node types matching ALL_FLOW_NODE_TYPES', () => {
+  it('PALETTE_GROUPS covers all 27 canonical node types matching ALL_FLOW_NODE_TYPES', () => {
     const paletteTypes = PALETTE_GROUPS.flatMap((g) => [...g.types]);
-    expect(paletteTypes).toHaveLength(25);
+    expect(paletteTypes).toHaveLength(27);
     expect(new Set(paletteTypes)).toEqual(new Set(ALL_FLOW_NODE_TYPES));
     for (const t of ALL_FLOW_NODE_TYPES) {
       expect(FLOW_NODE_CATALOG[t], `catalog entry for ${t}`).toBeDefined();
     }
+    expect(FLOW_NODE_CATALOG.verified_agent_branch.defaultHandles).toEqual([
+      'geo_crawler',
+      'ad_verifier',
+      'user_action_agent',
+      'unverified',
+    ]);
+    expect(FLOW_NODE_CATALOG.challenge_magic_link.defaultHandles).toEqual(['pass', 'fail', 'timeout']);
+    expect(FLOW_NODE_CATALOG.challenge_magic_link.requiredProvider).toBe('magic_link');
+    expect(VELOCITY_GATE_DIMENSIONS).toContain('verified_agent');
+    expect(VELOCITY_GATE_DIMENSIONS).toContain('agent_assisted_session');
   });
 
-  it('all 4 agency blueprints pass canonical validateFlow with deterministic compiledHash', () => {
-    for (const bp of FLOW_BLUEPRINTS) {
+  it('all agency blueprints including Blueprint 5 (geo_agent_safe) pass validation with deterministic compiledHash', () => {
+    const hasGeo = ADMIN_FLOW_BLUEPRINTS.some((bp) => bp.category === 'geo_agent_safe');
+    expect(hasGeo).toBe(true);
+    expect(ADMIN_FLOW_BLUEPRINTS.length).toBeGreaterThanOrEqual(5);
+
+    for (const bp of ADMIN_FLOW_BLUEPRINTS) {
+      const browserRes = validateFlowBrowserSafe(bp.graph, bp.requiredProviders);
+      expect(browserRes.valid, `browser ${bp.id}: ${JSON.stringify(browserRes.issues)}`).toBe(true);
+
       const r1 = validateFlow(bp.graph, { enabledProviders: bp.requiredProviders });
       const r2 = validateFlow(bp.graph, { enabledProviders: bp.requiredProviders });
       expect(r1.valid, `${bp.id}: ${JSON.stringify(r1.issues)}`).toBe(true);
       expect(r1.compiledHash).toMatch(/^[a-f0-9]{64}$/);
       expect(r1.compiledHash).toBe(r2.compiledHash);
     }
+
+    const geoCheck = validateFlowBrowserSafe(
+      GEO_AGENT_SAFE_BLUEPRINT.graph,
+      GEO_AGENT_SAFE_BLUEPRINT.requiredProviders
+    );
+    expect(geoCheck.valid).toBe(true);
+    expect(
+      GEO_AGENT_SAFE_BLUEPRINT.graph.nodes.some((n) => n.type === 'verified_agent_branch')
+    ).toBe(true);
+    expect(
+      GEO_AGENT_SAFE_BLUEPRINT.graph.nodes.some((n) => n.type === 'challenge_magic_link')
+    ).toBe(true);
+    expect(
+      GEO_AGENT_SAFE_BLUEPRINT.graph.nodes.some(
+        (n) => n.type === 'velocity_gate' && n.config?.dimension === 'verified_agent'
+      )
+    ).toBe(true);
+    expect(
+      GEO_AGENT_SAFE_BLUEPRINT.graph.nodes.some(
+        (n) => n.type === 'velocity_gate' && n.config?.dimension === 'agent_assisted_session'
+      )
+    ).toBe(true);
+    expect(
+      GEO_AGENT_SAFE_BLUEPRINT.graph.nodes.some((n) => n.type === 'utm_source_branch')
+    ).toBe(true);
   });
 
   it('cloneBlueprintToFlow strictly isolates mutations from source blueprints and sibling clones', () => {
@@ -435,5 +480,55 @@ describe('FlowBuilderStudio Component Resilience & ErrorBoundary', () => {
     // Should reject cleanly inside modal with role="alert" instead of importing into state
     expect(screen.getByRole('alert')).toHaveTextContent(/proto/i);
     expect(saveSpy).not.toHaveBeenCalled();
+  });
+
+  it('supports editing verified_agent_branch, challenge_magic_link, and new velocity_gate dimensions in Node Inspector', async () => {
+    const api = createMockAdminApi();
+    const session = await api.getSessionContext();
+
+    render(
+      <AdminProvider apiClient={api} initialSession={session}>
+        <FlowBuilderStudio />
+      </AdminProvider>
+    );
+
+    await screen.findByLabelText('27-node palette');
+
+    // 1. Add and inspect verified_agent_branch
+    fireEvent.click(screen.getByRole('button', { name: /Verified Agent Branch/i }));
+    const strictCheckbox = screen.getByTestId('inspector-verified-agent-strict').querySelector('input')!;
+    expect(strictCheckbox).toBeChecked();
+    fireEvent.click(strictCheckbox);
+    expect(strictCheckbox).not.toBeChecked();
+    expect((screen.getByLabelText(/Config JSON/i) as HTMLTextAreaElement).value).toContain(
+      '"enforceStrictRateLimit": false'
+    );
+
+    // 2. Add and inspect challenge_magic_link
+    fireEvent.click(screen.getByRole('button', { name: /Magic-Link Confirmation/i }));
+    const mlPanel = screen.getByTestId('inspector-magic-link-fields');
+    const ttlInput = mlPanel.querySelector('input[type="number"]')!;
+    const urlInput = mlPanel.querySelector('input[type="url"]')!;
+    fireEvent.change(ttlInput, { target: { value: '300' } });
+    fireEvent.change(urlInput, { target: { value: 'https://client.ru/oob' } });
+    const mlJson = (screen.getByLabelText(/Config JSON/i) as HTMLTextAreaElement).value;
+    expect(mlJson).toContain('"ttlSec": 300');
+    expect(mlJson).toContain('"confirmUrlBase": "https://client.ru/oob"');
+
+    // 3. Add and inspect velocity_gate with verified_agent & agent_assisted_session dimensions
+    fireEvent.click(screen.getByRole('button', { name: /Velocity Gate/i }));
+    const vgPanel = screen.getByTestId('inspector-velocity-gate-fields');
+    const dimSelect = vgPanel.querySelector('select')!;
+    const optionValues = Array.from(dimSelect.querySelectorAll('option')).map((o) => o.value);
+    expect(optionValues).toContain('verified_agent');
+    expect(optionValues).toContain('agent_assisted_session');
+    fireEvent.change(dimSelect, { target: { value: 'verified_agent' } });
+    expect((screen.getByLabelText(/Config JSON/i) as HTMLTextAreaElement).value).toContain(
+      '"dimension": "verified_agent"'
+    );
+    fireEvent.change(dimSelect, { target: { value: 'agent_assisted_session' } });
+    expect((screen.getByLabelText(/Config JSON/i) as HTMLTextAreaElement).value).toContain(
+      '"dimension": "agent_assisted_session"'
+    );
   });
 });

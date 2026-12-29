@@ -2,20 +2,30 @@ import type { FastifyReply, FastifyRequest } from 'fastify';
 import {
   AsnTypeSchema,
   EDGE_HEADER_NAMES,
+  VerifiedAgentCategorySchema,
+  VerifiedAgentMethodSchema,
   type AsnType,
   type EdgeIngressHeaders,
   type EdgeIngressSigningInput,
+  type VerifiedAgentInfo,
 } from '@frown-detector/shared-types';
 import { verifyEdgeHeaders } from '@frown-detector/shared-types/crypto';
 import type { CollectorConfig } from './config.js';
 import type { AuditLogger } from './logger.js';
+
+export type ParsedEdgeMetadata = Omit<Partial<EdgeIngressHeaders>, 'verifiedAgent'> & {
+  /** Populated ONLY when all three `X-FD-Verified-Agent*` headers are valid AND edge HMAC succeeded. */
+  verifiedAgent?: VerifiedAgentInfo;
+  /** Raw verified agent name from `X-FD-Verified-Agent` (populated when present). */
+  verifiedAgentName?: string;
+};
 
 /**
  * WeakMap stores RAM-only transient client IP outside the FastifyRequest
  * enumerable object graph so serializers/JSON.stringify can NEVER leak it.
  */
 const transientIpStore = new WeakMap<FastifyRequest, string | undefined>();
-const edgeMetaStore = new WeakMap<FastifyRequest, Partial<EdgeIngressHeaders>>();
+const edgeMetaStore = new WeakMap<FastifyRequest, ParsedEdgeMetadata>();
 const edgeVerifiedStore = new WeakMap<FastifyRequest, boolean>();
 
 function readHeader(request: FastifyRequest, name: string): string | undefined {
@@ -61,11 +71,37 @@ export function extractEdgeRawSigningInput(request: FastifyRequest): EdgeIngress
     asnType: readHeader(request, EDGE_HEADER_NAMES.asnType),
     geoCc: readHeader(request, EDGE_HEADER_NAMES.geoCc),
     geoRegion: readHeader(request, EDGE_HEADER_NAMES.geoRegion),
+    verifiedAgent: readHeader(request, EDGE_HEADER_NAMES.verifiedAgent),
+    verifiedAgentCategory: readHeader(request, EDGE_HEADER_NAMES.verifiedAgentCategory),
+    verifiedAgentMethod: readHeader(request, EDGE_HEADER_NAMES.verifiedAgentMethod),
   };
 }
 
-export function parseEdgeMetadata(raw: EdgeIngressSigningInput): Partial<EdgeIngressHeaders> {
+export function parseEdgeMetadata(
+  raw: EdgeIngressSigningInput,
+  options?: { signatureVerified?: boolean }
+): ParsedEdgeMetadata {
   const geoCc = raw.geoCc && raw.geoCc.length === 2 ? raw.geoCc.toUpperCase() : undefined;
+  const agentName = raw.verifiedAgent?.trim();
+  const parsedCategory = raw.verifiedAgentCategory
+    ? VerifiedAgentCategorySchema.safeParse(raw.verifiedAgentCategory.toLowerCase())
+    : null;
+  const parsedMethod = raw.verifiedAgentMethod
+    ? VerifiedAgentMethodSchema.safeParse(raw.verifiedAgentMethod.toLowerCase())
+    : null;
+
+  const validCategory = parsedCategory?.success ? parsedCategory.data : undefined;
+  const validMethod = parsedMethod?.success ? parsedMethod.data : undefined;
+  const verifiedAgent: VerifiedAgentInfo | undefined =
+    agentName && validCategory && validMethod && options?.signatureVerified !== false
+      ? {
+          verified: true,
+          name: agentName,
+          category: validCategory,
+          method: validMethod,
+        }
+      : undefined;
+
   return {
     ts: raw.ts || undefined,
     ja4: raw.ja4,
@@ -81,13 +117,17 @@ export function parseEdgeMetadata(raw: EdgeIngressSigningInput): Partial<EdgeIng
     asnType: parseAsnType(raw.asnType),
     geoCc,
     geoRegion: raw.geoRegion,
+    ...(agentName ? { verifiedAgentName: agentName } : {}),
+    ...(parsedCategory?.success ? { verifiedAgentCategory: parsedCategory.data } : {}),
+    ...(parsedMethod?.success ? { verifiedAgentMethod: parsedMethod.data } : {}),
+    ...(verifiedAgent ? { verifiedAgent } : {}),
   };
 }
 
 /**
  * Safely returns parsed non-PII edge metadata (never contains transientIp).
  */
-export function getEdgeMetadata(request: FastifyRequest): Partial<EdgeIngressHeaders> {
+export function getEdgeMetadata(request: FastifyRequest): ParsedEdgeMetadata {
   return edgeMetaStore.get(request) ?? {};
 }
 
@@ -107,6 +147,7 @@ export function getTransientIp(request: FastifyRequest): string | undefined {
  * Creates Fastify preHandler verifying HMAC-signed `X-FD-Edge-*` headers
  * forwarded by Go `services/tls-ingress`.
  *
+ * - Verifies all 17 canonical edge headers (including `X-FD-Verified-Agent*`).
  * - Rejects forged signatures and timestamp skew > `config.edgeMaxSkewMs` (5s default).
  * - Strips `X-FD-Transient-IP` from `request.headers` immediately into a WeakMap.
  * - Optional dev bypass ONLY when `config.devAllowUnsignedEdge === true` in non-production
@@ -136,7 +177,8 @@ export function createEdgeAuthPreHandler(
       config.devAllowUnsignedEdge &&
       config.nodeEnv.trim().toLowerCase() !== 'production'
     ) {
-      edgeMetaStore.set(request, parseEdgeMetadata(raw));
+      // Never trust verifiedAgent on unsigned requests even in dev bypass mode
+      edgeMetaStore.set(request, parseEdgeMetadata(raw, { signatureVerified: false }));
       edgeVerifiedStore.set(request, false);
       return;
     }
@@ -162,7 +204,7 @@ export function createEdgeAuthPreHandler(
       return;
     }
 
-    edgeMetaStore.set(request, parseEdgeMetadata(raw));
+    edgeMetaStore.set(request, parseEdgeMetadata(raw, { signatureVerified: true }));
     edgeVerifiedStore.set(request, true);
   };
 }

@@ -1,8 +1,13 @@
 import { describe, expect, it } from 'vitest';
-import type { FlowEvaluationContext } from '@frown-detector/shared-types';
+import {
+  VERIFIED_AGENT_CATEGORIES,
+  VERIFIED_AGENT_METHODS,
+  type FlowEvaluationContext,
+} from '@frown-detector/shared-types';
 import {
   ANTI_BUKSY_QUIZ_BLUEPRINT,
   FLOW_BLUEPRINTS,
+  GEO_AGENT_SAFE_BLUEPRINT,
   MESSENGER_FUNNEL_GUARD_BLUEPRINT,
   NEXTJS_B2B_FORM_BLUEPRINT,
   TILDA_LEAD_SHIELD_BLUEPRINT,
@@ -31,9 +36,9 @@ function makeCtx(overrides: Partial<FlowEvaluationContext> = {}): FlowEvaluation
   };
 }
 
-describe('4 Agency CPA Blueprints Adversarial Run (blueprints.ts)', () => {
-  it('BP-VAL-01: all 4 blueprints pass validateFlow standalone and with requiredProviders, and fail when a provider is missing', () => {
-    expect(FLOW_BLUEPRINTS).toHaveLength(4);
+describe('5 Agency CPA Blueprints Adversarial Run (blueprints.ts)', () => {
+  it('BP-VAL-01: all 5 blueprints pass validateFlow standalone and with requiredProviders, and fail when a provider is missing', () => {
+    expect(FLOW_BLUEPRINTS).toHaveLength(5);
     for (const bp of FLOW_BLUEPRINTS) {
       expect(getBlueprintById(bp.id)?.id).toBe(bp.id);
 
@@ -261,5 +266,138 @@ describe('4 Agency CPA Blueprints Adversarial Run (blueprints.ts)', () => {
         })
       ).pendingStepUp?.provider
     ).toBe('flashcall_sms');
+  });
+
+  it('BP-5 geo-agent-safe: crawlers, ad verifiers, user_action_agent, paid vs organic unverified traffic', () => {
+    const g = GEO_AGENT_SAFE_BLUEPRINT.graph;
+    // Verified GEO crawler -> allow, pixel disabled
+    const crawler = evaluateFlow(
+      g,
+      makeCtx({
+        verifiedAgent: {
+          verified: true,
+          name: 'GPTBot',
+          category: VERIFIED_AGENT_CATEGORIES.GEO_CRAWLER,
+          method: VERIFIED_AGENT_METHODS.WEB_BOT_AUTH,
+        },
+      })
+    );
+    expect(crawler.verdict).toBe('allow');
+    expect(crawler.allowPixel).toBe(false);
+
+    // Verified Ad Verifier -> allow, pixel disabled
+    const adVerifier = evaluateFlow(
+      g,
+      makeCtx({
+        verifiedAgent: {
+          verified: true,
+          name: 'YandexAdVerifier',
+          category: VERIFIED_AGENT_CATEGORIES.AD_VERIFIER,
+          method: VERIFIED_AGENT_METHODS.FCRDNS,
+        },
+      })
+    );
+    expect(adVerifier.verdict).toBe('allow');
+    expect(adVerifier.allowPixel).toBe(false);
+
+    // user_action_agent rate limited (> 5/h) -> quarantine_crm
+    const rl = evaluateFlow(
+      g,
+      makeCtx({
+        verifiedAgent: {
+          verified: true,
+          name: 'ChatGPT-Agent',
+          category: VERIFIED_AGENT_CATEGORIES.USER_ACTION_AGENT,
+          method: VERIFIED_AGENT_METHODS.WEB_BOT_AUTH,
+        },
+        velocityCounts: { verified_agent: 6 },
+      })
+    );
+    expect(rl.verdict).toBe('quarantine_crm');
+    expect(rl.crmStage).toBe('quarantine_agent_rate_limit');
+    expect(rl.allowPixel).toBe(false);
+    expect(rl.agentAssisted).toBe(true);
+
+    // user_action_agent ok -> challenge_magic_link -> pass -> allow (allowPixel: false, agentAssisted: true)
+    const ch = evaluateFlow(
+      g,
+      makeCtx({
+        verifiedAgent: {
+          verified: true,
+          name: 'ChatGPT-Agent',
+          category: VERIFIED_AGENT_CATEGORIES.USER_ACTION_AGENT,
+          method: VERIFIED_AGENT_METHODS.WEB_BOT_AUTH,
+        },
+        velocityCounts: { verified_agent: 2 },
+      }),
+      { pendingToken: 'ptok_geo_1' }
+    );
+    expect(ch.verdict).toBe('challenge');
+    expect(ch.pendingStepUp?.provider).toBe('magic_link');
+    expect(ch.challenge?.confirmationChannel).toBe('magic_link');
+    expect(ch.agentAssisted).toBe(true);
+
+    const passed = resumeFlow(
+      g,
+      {
+        pendingToken: 'ptok_geo_1',
+        projectId: 'proj',
+        tenantId: 'ten',
+        flowVersionId: 'fv',
+        nodeId: ch.pendingStepUp!.nodeId,
+        deviceId: 'd',
+        clusterId: 'c',
+        decisionId: 'dec',
+        expiresAt: new Date(Date.now() + 60_000).toISOString(),
+        executedNodeIds: ch.executedNodeIds,
+        payloadHashes: {},
+      },
+      'pass',
+      makeCtx({
+        verifiedAgent: {
+          verified: true,
+          name: 'ChatGPT-Agent',
+          category: VERIFIED_AGENT_CATEGORIES.USER_ACTION_AGENT,
+          method: VERIFIED_AGENT_METHODS.WEB_BOT_AUTH,
+        },
+      })
+    );
+    expect(passed.verdict).toBe('allow');
+    expect(passed.allowPixel).toBe(false);
+    expect(passed.agentAssisted).toBe(true);
+
+    // Unverified paid high risk -> tarpit -> shadowban
+    const paidBot = evaluateFlow(
+      g,
+      makeCtx({
+        attribution: { utmMedium: 'rsya' },
+        breakdown: { riskScore: 75, confidence: 0.9, reasonCodes: [], coverageGaps: [], signals: [] },
+      })
+    );
+    expect(paidBot.verdict).toBe('shadowban');
+    expect(paidBot.clientDirectives.tarpitDelayMs).toBe(6000);
+
+    // Unverified organic with agent_assisted_session exceeded -> challenge_magic_link (not shadowban)
+    const orgAgent = evaluateFlow(
+      g,
+      makeCtx({
+        attribution: { utmMedium: 'organic' },
+        velocityCounts: { agent_assisted_session: 4 },
+      })
+    );
+    expect(orgAgent.verdict).toBe('challenge');
+    expect(orgAgent.pendingStepUp?.provider).toBe('magic_link');
+
+    // Unverified organic human low risk -> allow + pixel
+    const human = evaluateFlow(
+      g,
+      makeCtx({
+        attribution: { utmMedium: 'organic' },
+        velocityCounts: { agent_assisted_session: 0 },
+        breakdown: { riskScore: 10, confidence: 0.9, reasonCodes: [], coverageGaps: [], signals: [] },
+      })
+    );
+    expect(human.verdict).toBe('allow');
+    expect(human.allowPixel).toBe(true);
   });
 });
